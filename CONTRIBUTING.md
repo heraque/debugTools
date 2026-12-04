@@ -1,33 +1,33 @@
-# Contributing
+# Contribuindo
 
-Issues and pull requests are welcome.
+Issues e pull requests são bem-vindos.
 
-## MCP server
+## Servidor MCP
 
 ```bash
 cd mcp-server
 npm install
-npm test          # unit and transport tests
+npm test          # testes de validação, ferramentas e transportes
 npm run typecheck
-npm run dev       # HTTP transport on :3000, needs MCP_API_KEY
+npm run dev       # transporte HTTP na :3000, precisa de MCP_API_KEY
 ```
 
-To try a change in a real client, build and point the client at `node /path/to/mcp-server/dist/index.js`, or use the [MCP Inspector](https://github.com/modelcontextprotocol/inspector):
+Para testar uma mudança num cliente de verdade, faça o build e aponte o cliente para `node /caminho/para/mcp-server/dist/index.js`, ou use o [MCP Inspector](https://github.com/modelcontextprotocol/inspector):
 
 ```bash
 npm run build
 npx @modelcontextprotocol/inspector node dist/index.js
 ```
 
-Adding a tool:
+Para adicionar uma ferramenta:
 
-1. Write the probe in `src/tools/`. Validate every host with `validateTarget` and every port with `validatePort`. Call binaries with `execFile`, never `exec` or a shell.
-2. Register it in `src/server.ts` with a zod schema and a description written for the model that will pick it: what it does, what it returns, when to use it.
-3. Add a test in `test/`.
+1. Escreva a sonda em `src/tools/`. Valide todo host com `validateTarget` e toda porta com `validatePort`. Chame binários com `execFile`, nunca com `exec` ou shell.
+2. Registre em `src/server.ts` com um schema zod e uma descrição escrita para o modelo que vai escolher a ferramenta: o que ela faz, o que retorna, quando usar.
+3. Adicione um teste em `test/`.
 
-## Debug image
+## Imagem de debug
 
-The image is meant to stay small. A new package needs a real troubleshooting case behind it; mention it in the PR.
+A ideia é a imagem continuar pequena. Um pacote novo precisa de um caso real de troubleshooting por trás; explique no PR.
 
 ```bash
 docker build -t debugtools:dev .
@@ -36,5 +36,5 @@ docker run --rm debugtools:dev sh -c 'dig -v && openssl version'
 
 ## Releases
 
-1. Bump `version` in `mcp-server/package.json` and `mcp-server/server.json` (both fields in server.json).
-2. Publish a GitHub release tagged `vX.Y.Z`. The `publish` workflow tests, builds both images for amd64 and arm64 and pushes them to GHCR. It refuses to run if the tag and the versions don't match.
+1. Atualize `version` em `mcp-server/package.json` e em `mcp-server/server.json` (os dois campos do server.json).
+2. Publique uma release no GitHub com a tag `vX.Y.Z`. O workflow `publish` roda os testes, builda as duas imagens para amd64 e arm64 e publica no GHCR. Ele falha se a tag não bater com as versões.

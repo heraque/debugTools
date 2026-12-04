@@ -1,57 +1,57 @@
 # debugtools-mcp
 
-An MCP server that gives AI assistants and agents a set of network diagnostic tools: DNS lookups across public resolvers, ping, traceroute, path MTU, TCP/UDP port checks, TLS version and certificate checks, HTTP requests with a timing breakdown, WebSocket and gRPC health checks, and a rate limit check.
+Servidor MCP que dá a assistentes e agentes de IA um conjunto de ferramentas de diagnóstico de rede: consulta DNS em vários resolvers públicos, ping, traceroute, MTU do caminho, portas TCP/UDP, versões e certificado TLS, requisição HTTP com os tempos de cada etapa, health check de WebSocket e gRPC, e teste de rate limit.
 
-It works with any MCP client: Claude Desktop, Claude Code, Cursor, VS Code, Windsurf, or an agent you wrote with an MCP SDK.
+Funciona com qualquer cliente MCP: Claude Desktop, Claude Code, Cursor, VS Code, Windsurf, ou um agente seu escrito com um SDK de MCP.
 
 ```text
-You:    api.example.com is slow for customers in Europe but fine for us. Can you check?
-Agent:  calls dns_propagation_check, http_detailed_probe, trace_route
-        → Google and Cloudflare still resolve the old IP; TLS handshake takes 900 ms
-          because the request goes to the us-east origin...
+Você:   o api.exemplo.com.br está lento para clientes na Europa, mas aqui está normal. Consegue ver?
+Agente: chama dns_propagation_check, http_detailed_probe, trace_route
+        → Google e Cloudflare ainda resolvem o IP antigo; o handshake TLS leva 900 ms
+          porque a requisição vai para a origem em us-east...
 ```
 
-## Where you run it matters
+## Onde rodar faz diferença
 
-Every probe runs from the machine where the server is installed. The results show what *that* machine sees: its DNS resolvers, its route to the target, its public IP. Pick the location based on the question:
+Todos os testes saem da máquina onde o servidor está instalado. O resultado mostra o que *aquela* máquina enxerga: os resolvers DNS dela, a rota dela até o destino, o IP público dela. Escolha o lugar pela pergunta:
 
-| Run it on | Answers questions like |
+| Onde | Responde perguntas como |
 |---|---|
-| Your laptop | "Can I reach this host? Is the certificate valid? What does DNS return here?" |
-| A VPS or cloud VM outside your network | "What do users on the internet see? Is the origin exposed behind the CDN? Is the WAF rate limiting?" |
-| A pod inside a Kubernetes cluster | "Can workloads reach this service? Does cluster DNS resolve it? What's the MTU on the overlay network?" |
+| No seu notebook | "Eu alcanço esse host? O certificado é válido? O que o DNS devolve daqui?" |
+| Numa VPS ou VM fora da sua rede | "O que um usuário na internet vê? A origem está exposta atrás da CDN? O WAF está limitando requisições?" |
+| Num pod dentro do cluster Kubernetes | "Os workloads alcançam esse serviço? O DNS do cluster resolve? Qual o MTU da rede overlay?" |
 
-You can register more than one instance in the same client, for example `net-outside` (on a VPS) and `net-inside` (in the cluster), and ask the agent to compare both views.
+Dá para registrar mais de uma instância no mesmo cliente, por exemplo `rede-fora` (numa VPS) e `rede-dentro` (no cluster), e pedir para o agente comparar as duas visões.
 
-## Tools
+## Ferramentas
 
-| Tool | What it does | Needs |
+| Ferramenta | O que faz | Precisa de |
 |---|---|---|
-| `dns_propagation_check` | Resolves A, AAAA, CNAME, MX, TXT or NS records against Google, Cloudflare, Quad9 and the local resolver side by side | – |
-| `icmp_ping` | Packet loss and min/avg/max/mdev RTT | `ping` |
-| `mtu_path_discovery` | Largest packet that gets through without fragmentation (ping with Don't Fragment + binary search) | `ping` (Linux or macOS) |
-| `trace_route` | Hop list to the target | `mtr` or `traceroute` |
-| `whois_domain_lookup` | Raw WHOIS record: registrar, name servers, expiry | `whois` |
-| `bgp_asn_lookup` | ASN, AS name, prefix and country for an IP (Team Cymru) | – |
-| `tcp_port_probe` | `open`, `closed` (RST) or `filtered` (no answer) | – |
-| `udp_port_probe` | `closed` (ICMP unreachable), `open` (got a reply) or `open_or_filtered` | – |
-| `tls_cipher_audit` | Which of TLS 1.0, 1.1, 1.2, 1.3 the server accepts, and the negotiated cipher for each | – |
-| `ssl_certificate_check` | Subject, issuer, SANs, expiry, days remaining, chain length, whether it validates | – |
-| `cdn_bypass_probe` | HTTPS request straight to an origin IP with the right SNI and Host header | – |
-| `http_detailed_probe` | One request with DNS / TCP / TLS / TTFB timings, HTTP/1.1 or HTTP/2 | `curl` with HTTP/3 support for `http3` |
-| `websocket_handshake_test` | Opens a ws/wss connection, sends a ping, reports handshake time and pong RTT; shows the HTTP status if the upgrade is rejected | – |
-| `grpc_health_check` | Calls `grpc.health.v1.Health/Check`, with or without TLS | – |
-| `http_rate_limit_stress` | Burst of up to 100 GETs; reports status codes, latency percentiles and when the first 429 appeared | – |
+| `dns_propagation_check` | Resolve registros A, AAAA, CNAME, MX, TXT ou NS no Google, Cloudflare, Quad9 e no resolver local, lado a lado | – |
+| `icmp_ping` | Perda de pacotes e RTT min/média/máx/mdev | `ping` |
+| `mtu_path_discovery` | Maior pacote que passa sem fragmentar (ping com Don't Fragment + busca binária) | `ping` (Linux ou macOS) |
+| `trace_route` | Lista de saltos até o destino | `mtr` ou `traceroute` |
+| `whois_domain_lookup` | Registro WHOIS bruto: registrar, name servers, vencimento | `whois` |
+| `bgp_asn_lookup` | ASN, nome do AS, prefixo e país de um IP (Team Cymru) | – |
+| `tcp_port_probe` | `open`, `closed` (RST) ou `filtered` (sem resposta) | – |
+| `udp_port_probe` | `closed` (ICMP unreachable), `open` (houve resposta) ou `open_or_filtered` | – |
+| `tls_cipher_audit` | Quais versões entre TLS 1.0, 1.1, 1.2 e 1.3 o servidor aceita, e o cipher negociado em cada uma | – |
+| `ssl_certificate_check` | Subject, emissor, SANs, validade, dias restantes, tamanho da cadeia e se ela é confiável | – |
+| `cdn_bypass_probe` | Requisição HTTPS direto no IP da origem, com SNI e header Host corretos | – |
+| `http_detailed_probe` | Uma requisição com tempos de DNS / TCP / TLS / TTFB, em HTTP/1.1 ou HTTP/2 | `curl` com HTTP/3 para `http3` |
+| `websocket_handshake_test` | Abre conexão ws/wss, manda um ping, mede handshake e RTT do pong; mostra o status HTTP se o upgrade for recusado | – |
+| `grpc_health_check` | Chama `grpc.health.v1.Health/Check`, com ou sem TLS | – |
+| `http_rate_limit_stress` | Rajada de até 100 GETs; mostra códigos de status, percentis de latência e em que requisição veio o primeiro 429 | – |
 
-"–" means pure Node.js, nothing to install. The Docker image ships every binary in the list except an HTTP/3-capable curl (Alpine's curl is built without it).
+"–" quer dizer Node.js puro, nada para instalar. A imagem Docker traz todos os binários da lista, menos um curl com HTTP/3 (o curl do Alpine vem sem).
 
-All tools only observe; none of them changes anything on the target. Each tool declares MCP annotations (`readOnlyHint`, `openWorldHint`), so clients that ask for confirmation can tell them apart.
+Nenhuma ferramenta altera nada no destino, todas só observam. Cada uma declara as annotations do MCP (`readOnlyHint`, `openWorldHint`), então clientes que pedem confirmação conseguem diferenciar.
 
-## Install
+## Instalação
 
-### Local, with npx (stdio)
+### Local, com npx (stdio)
 
-Requires Node.js 22 or newer. The binaries in the "Needs" column must be on your `PATH` for those tools to work; macOS already has `ping`, `traceroute`, `whois` and `curl`.
+Precisa de Node.js 22 ou mais novo. Os binários da coluna "Precisa de" têm que estar no `PATH` para essas ferramentas funcionarem; o macOS já vem com `ping`, `traceroute`, `whois` e `curl`.
 
 **Claude Code**
 
@@ -59,7 +59,7 @@ Requires Node.js 22 or newer. The binaries in the "Needs" column must be on your
 claude mcp add debugtools -- npx -y debugtools-mcp
 ```
 
-**Claude Desktop, Cursor, Windsurf** and other clients that use the `mcpServers` format:
+**Claude Desktop, Cursor, Windsurf** e outros clientes que usam o formato `mcpServers`:
 
 ```json
 {
@@ -86,9 +86,9 @@ claude mcp add debugtools -- npx -y debugtools-mcp
 }
 ```
 
-### Local, with Docker (stdio)
+### Local, com Docker (stdio)
 
-Nothing to install besides Docker; all system tools come in the image.
+Não precisa instalar nada além do Docker; as ferramentas de sistema vêm na imagem.
 
 ```json
 {
@@ -101,9 +101,9 @@ Nothing to install besides Docker; all system tools come in the image.
 }
 ```
 
-### Remote, over HTTP
+### Remoto, via HTTP
 
-Run the server on the machine whose point of view you want, then connect any client to it over the network.
+Suba o servidor na máquina cujo ponto de vista você quer e conecte qualquer cliente pela rede.
 
 ```bash
 docker run -d --name debugtools-mcp --restart unless-stopped \
@@ -112,12 +112,12 @@ docker run -d --name debugtools-mcp --restart unless-stopped \
   ghcr.io/heraque/debugtools-mcp:latest
 ```
 
-The HTTP transport refuses to start without `MCP_API_KEY`. Put TLS in front of it (Caddy, nginx, a cloud load balancer, a Kubernetes Ingress) before exposing it to the internet; the key travels in a header.
+O transporte HTTP não sobe sem `MCP_API_KEY`. Coloque TLS na frente (Caddy, nginx, load balancer de nuvem, Ingress do Kubernetes) antes de expor na internet: a chave viaja num header.
 
-Connect a client:
+Conectando um cliente:
 
 ```bash
-claude mcp add --transport http debugtools https://mcp.example.com/mcp \
+claude mcp add --transport http debugtools https://mcp.exemplo.com.br/mcp \
   --header "Authorization: Bearer $MCP_API_KEY"
 ```
 
@@ -125,22 +125,22 @@ claude mcp add --transport http debugtools https://mcp.example.com/mcp \
 {
   "mcpServers": {
     "debugtools": {
-      "url": "https://mcp.example.com/mcp",
-      "headers": { "Authorization": "Bearer YOUR_KEY" }
+      "url": "https://mcp.exemplo.com.br/mcp",
+      "headers": { "Authorization": "Bearer SUA_CHAVE" }
     }
   }
 }
 ```
 
-From your own code, with the TypeScript SDK:
+No seu próprio código, com o SDK TypeScript:
 
 ```ts
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
-const client = new Client({ name: "my-agent", version: "1.0.0" });
+const client = new Client({ name: "meu-agente", version: "1.0.0" });
 await client.connect(
-  new StreamableHTTPClientTransport(new URL("https://mcp.example.com/mcp"), {
+  new StreamableHTTPClientTransport(new URL("https://mcp.exemplo.com.br/mcp"), {
     requestInit: { headers: { Authorization: `Bearer ${process.env.MCP_API_KEY}` } }
   })
 );
@@ -152,55 +152,55 @@ const result = await client.callTool({
 console.log(result.content[0].text);
 ```
 
-Python works the same way with `mcp.client.streamable_http.streamablehttp_client`.
+Em Python é igual, com `mcp.client.streamable_http.streamablehttp_client`.
 
 ### Kubernetes
 
-Manifests are in [`k8s/`](k8s/):
+Os manifests estão em [`k8s/`](k8s/):
 
 ```bash
 kubectl create secret generic debugtools-mcp-secret --from-literal=api-key="$(openssl rand -hex 32)"
 kubectl apply -f k8s/deployment.yaml -f k8s/service.yaml
 ```
 
-The Deployment runs as UID 1000 with a read-only root filesystem, all capabilities dropped and a `/healthz` probe. The Service is a `LoadBalancer`; switch it to `ClusterIP` if only workloads in the cluster need it.
+O Deployment roda com UID 1000, root filesystem somente leitura, todas as capabilities removidas e probe em `/healthz`. O Service é `LoadBalancer`; troque para `ClusterIP` se só os workloads do cluster vão usar.
 
-## Transports and configuration
+## Transportes e configuração
 
-| Endpoint | Purpose |
+| Endpoint | Para quê |
 |---|---|
-| stdio | Default when started without flags. For local clients. |
-| `POST /mcp` | Streamable HTTP (current MCP spec). Stateless. |
-| `GET /sse` + `POST /messages` | Legacy HTTP+SSE transport, for clients that don't speak Streamable HTTP yet. |
-| `GET /healthz` | Health check, no auth. |
+| stdio | Padrão quando sobe sem flags. Para clientes locais. |
+| `POST /mcp` | Streamable HTTP (spec atual do MCP). Stateless. |
+| `GET /sse` + `POST /messages` | Transporte HTTP+SSE legado, para clientes que ainda não falam Streamable HTTP. |
+| `GET /healthz` | Health check, sem autenticação. |
 
-| Variable / flag | Default | |
+| Variável / flag | Padrão | |
 |---|---|---|
-| `--stdio` / `--http`, or `MCP_TRANSPORT` | `stdio` (the Docker image sets `http`) | Transport |
-| `MCP_API_KEY` | – | Bearer token, required for HTTP |
-| `PORT` | `3000` | HTTP port |
-| `HOST` | `0.0.0.0` | HTTP bind address |
+| `--stdio` / `--http`, ou `MCP_TRANSPORT` | `stdio` (a imagem Docker define `http`) | Transporte |
+| `MCP_API_KEY` | – | Bearer token, obrigatório no HTTP |
+| `PORT` | `3000` | Porta HTTP |
+| `HOST` | `0.0.0.0` | Endereço de bind HTTP |
 
-## Security
+## Segurança
 
-- Hosts are validated (IPv4, IPv6, or a hostname made of letters, digits, dots and hyphens) before anything runs. Binaries are called with `execFile`, so no shell ever sees the input.
-- Tool arguments are checked against JSON schemas (zod) with hard limits: at most 20 pings, 100 requests and 20 parallel connections in the rate limit check, 15 s timeouts.
-- The HTTP transport requires a bearer token, compared in constant time.
-- This is a network probe. Anyone with the key can make the server connect to any address it can reach, including private ranges and cloud metadata endpoints. Run it on a host whose network position you are comfortable exposing to whoever holds the key, and don't share the key with untrusted agents.
-- Only run `http_rate_limit_stress` and `cdn_bypass_probe` against systems you own or are allowed to test.
-- TLS checks skip certificate validation on purpose (to inspect broken setups). `ssl_certificate_check` reports separately whether the chain is trusted.
+- Hosts são validados (IPv4, IPv6, ou hostname só com letras, números, pontos e hífens) antes de qualquer execução. Os binários são chamados com `execFile`, então nenhum shell vê o input.
+- Os argumentos das ferramentas são validados por JSON schema (zod) com limites fixos: no máximo 20 pings, 100 requisições e 20 conexões paralelas no teste de rate limit, timeouts de 15 s.
+- O transporte HTTP exige bearer token, comparado em tempo constante.
+- Isto é uma sonda de rede. Quem tem a chave consegue fazer o servidor conectar em qualquer endereço que ele alcança, inclusive faixas privadas e endpoints de metadata de nuvem. Rode numa máquina cuja posição na rede você aceita expor para quem tiver a chave, e não entregue a chave para agentes em que você não confia.
+- Use `http_rate_limit_stress` e `cdn_bypass_probe` só em sistemas que são seus ou que você tem autorização para testar.
+- As checagens TLS ignoram a validação do certificado de propósito (para inspecionar configurações quebradas). O `ssl_certificate_check` informa à parte se a cadeia é confiável.
 
-Vulnerability reports: see [SECURITY.md](../SECURITY.md).
+Para reportar vulnerabilidades: [SECURITY.md](../SECURITY.md).
 
-## Development
+## Desenvolvimento
 
 ```bash
 npm install
 npm test
-npm run dev                                   # HTTP on :3000, needs MCP_API_KEY
-npx @modelcontextprotocol/inspector npx tsx src/index.ts   # try tools in the browser
+npm run dev                                                # HTTP na :3000, precisa de MCP_API_KEY
+npx @modelcontextprotocol/inspector npx tsx src/index.ts   # testar as ferramentas no navegador
 ```
 
-## License
+## Licença
 
 MIT

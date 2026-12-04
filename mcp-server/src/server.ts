@@ -12,7 +12,7 @@ const pkg = createRequire(import.meta.url)("../package.json") as { version: stri
 export const VERSION = pkg.version;
 export const USER_AGENT = `debugtools-mcp/${VERSION}`;
 
-// Probes only observe the target; none of them change anything on it.
+// As sondas só observam o destino; nenhuma altera nada nele.
 const probe = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true } as const;
 
 type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean };
@@ -20,7 +20,7 @@ type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean
 function wrap<A>(fn: (args: A) => Promise<unknown>): (args: A) => Promise<ToolResult> {
   return async (args) => {
     try {
-      // A probe that ran and found the target unreachable is a valid result, not a tool error.
+      // Uma sonda que rodou e não alcançou o destino é um resultado válido, não um erro da ferramenta.
       const result = await fn(args);
       return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
     } catch (error) {
@@ -35,30 +35,30 @@ const port = z.number().int().min(1).max(65535);
 const headers = z.record(z.string(), z.string());
 
 /**
- * Builds a new MCP server with every tool registered.
- * Each transport session needs its own instance: an McpServer serves one transport at a time.
+ * Cria um servidor MCP com todas as ferramentas registradas.
+ * Cada sessão de transporte precisa da sua instância: um McpServer atende um transporte por vez.
  */
 export function createServer(): McpServer {
   const server = new McpServer(
-    { name: "debugtools-mcp", title: "debugTools network diagnostics", version: VERSION },
+    { name: "debugtools-mcp", title: "debugTools: diagnóstico de rede", version: VERSION },
     {
       instructions:
-        "Network diagnostics run from the machine where this server is installed. " +
-        "Results show what that machine sees (its DNS resolvers, its route, its public IP), " +
-        "so install it wherever you need that point of view: a laptop, a VPS outside your network, or a pod inside a cluster."
+        "Diagnóstico de rede executado a partir da máquina onde este servidor está instalado. " +
+        "Os resultados mostram o que essa máquina enxerga (resolvers DNS, rota, IP público), " +
+        "então instale onde precisar desse ponto de vista: um notebook, uma VPS fora da rede ou um pod dentro do cluster."
     }
   );
 
-  // DNS, routing and registry data
+  // DNS, roteamento e registros
   server.registerTool(
     "dns_propagation_check",
     {
-      title: "DNS propagation check",
+      title: "Propagação de DNS",
       description:
-        "Resolve a hostname against Google (8.8.8.8), Cloudflare (1.1.1.1), Quad9 (9.9.9.9) and the host's own resolver, side by side. Use it to spot stale records or split-horizon DNS.",
+        "Resolve um hostname no Google (8.8.8.8), Cloudflare (1.1.1.1), Quad9 (9.9.9.9) e no resolver local, lado a lado. Útil para achar registros desatualizados ou DNS split-horizon.",
       inputSchema: {
-        hostname: host.describe("Domain to resolve, e.g. example.com"),
-        record_type: z.enum(["A", "AAAA", "CNAME", "MX", "TXT", "NS"]).default("A").describe("DNS record type")
+        hostname: host.describe("Domínio a resolver, ex.: exemplo.com.br"),
+        record_type: z.enum(["A", "AAAA", "CNAME", "MX", "TXT", "NS"]).default("A").describe("Tipo de registro DNS")
       },
       annotations: probe
     },
@@ -68,11 +68,11 @@ export function createServer(): McpServer {
   server.registerTool(
     "icmp_ping",
     {
-      title: "ICMP ping",
-      description: "Send ICMP echo requests and report packet loss and min/avg/max/mdev round-trip time.",
+      title: "Ping ICMP",
+      description: "Envia pacotes ICMP echo e retorna a perda de pacotes e o RTT mín/média/máx/mdev.",
       inputSchema: {
-        target: host.describe("IP address or hostname"),
-        count: z.number().int().min(1).max(20).default(4).describe("Number of packets (1-20)")
+        target: host.describe("IP ou hostname"),
+        count: z.number().int().min(1).max(20).default(4).describe("Quantidade de pacotes (1-20)")
       },
       annotations: probe
     },
@@ -82,12 +82,12 @@ export function createServer(): McpServer {
   server.registerTool(
     "mtu_path_discovery",
     {
-      title: "Path MTU discovery",
+      title: "Descoberta de MTU do caminho",
       description:
-        "Find the largest packet that reaches the target without fragmentation, using ping with the Don't Fragment bit and a binary search. Useful for VPN, tunnel and overlay network problems.",
+        "Descobre o maior pacote que chega ao destino sem fragmentar, com ping usando o bit Don't Fragment e busca binária. Útil para problemas com VPN, túneis e redes overlay.",
       inputSchema: {
-        target: host.describe("IP address or hostname"),
-        start_size: z.number().int().min(576).max(9000).default(1500).describe("Largest MTU to try, in bytes")
+        target: host.describe("IP ou hostname"),
+        start_size: z.number().int().min(576).max(9000).default(1500).describe("Maior MTU a testar, em bytes")
       },
       annotations: probe
     },
@@ -98,8 +98,8 @@ export function createServer(): McpServer {
     "trace_route",
     {
       title: "Traceroute",
-      description: "List the network hops between this host and the target, using mtr in report mode (falls back to traceroute).",
-      inputSchema: { target: host.describe("IP address or hostname") },
+      description: "Lista os saltos de rede entre esta máquina e o destino, com mtr em modo report (ou traceroute, se o mtr não estiver disponível).",
+      inputSchema: { target: host.describe("IP ou hostname") },
       annotations: probe
     },
     wrap(({ target }) => traceRoute(target))
@@ -108,9 +108,9 @@ export function createServer(): McpServer {
   server.registerTool(
     "whois_domain_lookup",
     {
-      title: "WHOIS lookup",
-      description: "Return the raw WHOIS record of a domain: registrar, name servers, creation and expiry dates.",
-      inputSchema: { domain: host.describe("Domain name, e.g. example.com") },
+      title: "Consulta WHOIS",
+      description: "Retorna o registro WHOIS bruto de um domínio: registrar, name servers, datas de criação e de vencimento.",
+      inputSchema: { domain: host.describe("Nome de domínio, ex.: exemplo.com.br") },
       annotations: probe
     },
     wrap(({ domain }) => whoisDomainLookup(domain))
@@ -119,25 +119,25 @@ export function createServer(): McpServer {
   server.registerTool(
     "bgp_asn_lookup",
     {
-      title: "BGP ASN lookup",
-      description: "Find the autonomous system (ASN), announced prefix, country and registry for a public IP, via the Team Cymru DNS service.",
-      inputSchema: { ip: host.describe("Public IPv4 or IPv6 address") },
+      title: "Consulta de ASN (BGP)",
+      description: "Descobre o sistema autônomo (ASN), o nome do AS, o prefixo anunciado, o país e o registro de um IP público, pelo serviço DNS da Team Cymru.",
+      inputSchema: { ip: host.describe("Endereço IPv4 ou IPv6 público") },
       annotations: probe
     },
     wrap(({ ip }) => bgpAsnLookup(ip))
   );
 
-  // Ports
+  // Portas
   server.registerTool(
     "tcp_port_probe",
     {
-      title: "TCP port probe",
+      title: "Teste de porta TCP",
       description:
-        "Open a TCP connection to a port and report open (handshake completed), closed (connection refused) or filtered (no answer before the timeout, usually a firewall dropping packets).",
+        "Abre uma conexão TCP na porta e retorna open (handshake completo), closed (conexão recusada) ou filtered (sem resposta até o timeout, normalmente firewall descartando pacotes).",
       inputSchema: {
-        ip: host.describe("IP address or hostname"),
-        port: port.describe("TCP port"),
-        timeout_ms: z.number().int().min(100).max(15000).default(2000).describe("Connection timeout in milliseconds")
+        ip: host.describe("IP ou hostname"),
+        port: port.describe("Porta TCP"),
+        timeout_ms: z.number().int().min(100).max(15000).default(2000).describe("Timeout da conexão em milissegundos")
       },
       annotations: probe
     },
@@ -147,12 +147,12 @@ export function createServer(): McpServer {
   server.registerTool(
     "udp_port_probe",
     {
-      title: "UDP port probe",
+      title: "Teste de porta UDP",
       description:
-        "Send an empty UDP datagram. An ICMP port-unreachable reply means closed; silence means open or filtered (UDP cannot tell those apart without an application-level reply).",
+        "Envia um datagrama UDP vazio. Resposta ICMP port-unreachable significa closed; silêncio significa open ou filtered (sem resposta da aplicação, o UDP não permite distinguir os dois).",
       inputSchema: {
-        ip: host.describe("IP address or hostname"),
-        port: port.describe("UDP port")
+        ip: host.describe("IP ou hostname"),
+        port: port.describe("Porta UDP")
       },
       annotations: probe
     },
@@ -163,12 +163,12 @@ export function createServer(): McpServer {
   server.registerTool(
     "tls_cipher_audit",
     {
-      title: "TLS version audit",
+      title: "Versões TLS aceitas",
       description:
-        "Try TLS 1.0, 1.1, 1.2 and 1.3 one at a time and report which versions the server accepts and the cipher it negotiated for each.",
+        "Testa TLS 1.0, 1.1, 1.2 e 1.3, uma versão por vez, e retorna quais o servidor aceita e o cipher negociado em cada uma.",
       inputSchema: {
-        hostname: host.describe("Hostname (also sent as SNI)"),
-        port: port.default(443).describe("TLS port")
+        hostname: host.describe("Hostname (também enviado como SNI)"),
+        port: port.default(443).describe("Porta TLS")
       },
       annotations: probe
     },
@@ -178,12 +178,12 @@ export function createServer(): McpServer {
   server.registerTool(
     "ssl_certificate_check",
     {
-      title: "TLS certificate check",
+      title: "Certificado TLS",
       description:
-        "Fetch the certificate a server presents and report subject, issuer, SANs, validity dates, days until expiry, chain length and whether it validates against the system CA store.",
+        "Obtém o certificado apresentado pelo servidor e retorna subject, emissor, SANs, validade, dias até vencer, tamanho da cadeia e se ela é confiável pelas CAs do sistema.",
       inputSchema: {
-        hostname: host.describe("Hostname (also sent as SNI)"),
-        port: port.default(443).describe("TLS port")
+        hostname: host.describe("Hostname (também enviado como SNI)"),
+        port: port.default(443).describe("Porta TLS")
       },
       annotations: probe
     },
@@ -193,32 +193,32 @@ export function createServer(): McpServer {
   server.registerTool(
     "cdn_bypass_probe",
     {
-      title: "Origin probe (CDN bypass)",
+      title: "Teste direto na origem (bypass de CDN)",
       description:
-        "Send an HTTPS request straight to an origin IP with the right SNI and Host header, skipping the CDN or proxy in front of it. Use it to check if the origin answers and whether it is exposed to the internet.",
+        "Faz uma requisição HTTPS direto no IP da origem, com SNI e header Host corretos, sem passar pela CDN ou proxy da frente. Serve para ver se a origem responde e se está exposta na internet.",
       inputSchema: {
-        origin_ip: host.describe("Origin server or load balancer IP"),
-        domain: host.describe("Hostname to send as SNI and Host header"),
-        port: port.default(443).describe("HTTPS port")
+        origin_ip: host.describe("IP do servidor de origem ou do load balancer"),
+        domain: host.describe("Hostname enviado como SNI e header Host"),
+        port: port.default(443).describe("Porta HTTPS")
       },
       annotations: probe
     },
     wrap(({ origin_ip, domain, port }) => cdnBypassProbe(origin_ip, domain, port, USER_AGENT))
   );
 
-  // Application protocols
+  // Protocolos de aplicação
   server.registerTool(
     "http_detailed_probe",
     {
-      title: "HTTP request with timings",
+      title: "Requisição HTTP com tempos",
       description:
-        "Make one HTTP request and break down the time spent in DNS, TCP connect, TLS handshake and time to first byte. Supports HTTP/1.1 and HTTP/2. HTTP/3 works only where the local curl was built with HTTP/3 support (not the case in the official Docker image).",
+        "Faz uma requisição HTTP e separa o tempo gasto em DNS, conexão TCP, handshake TLS e tempo até o primeiro byte. Suporta HTTP/1.1 e HTTP/2. HTTP/3 só funciona onde o curl local tem suporte a HTTP/3 (não é o caso da imagem Docker oficial).",
       inputSchema: {
-        url: z.string().url().describe("Full http:// or https:// URL"),
-        method: z.enum(HTTP_METHODS).default("GET").describe("HTTP method"),
-        protocol_version: z.enum(["http1", "http2", "http3"]).default("http1").describe("HTTP version"),
-        headers: headers.optional().describe("Extra request headers"),
-        user_agent: z.string().max(512).optional().describe("User-Agent header to send")
+        url: z.string().url().describe("URL completa http:// ou https://"),
+        method: z.enum(HTTP_METHODS).default("GET").describe("Método HTTP"),
+        protocol_version: z.enum(["http1", "http2", "http3"]).default("http1").describe("Versão do HTTP"),
+        headers: headers.optional().describe("Headers extras da requisição"),
+        user_agent: z.string().max(512).optional().describe("Header User-Agent a enviar")
       },
       annotations: { ...probe, readOnlyHint: false, idempotentHint: false }
     },
@@ -230,11 +230,11 @@ export function createServer(): McpServer {
   server.registerTool(
     "websocket_handshake_test",
     {
-      title: "WebSocket handshake test",
-      description: "Open a ws:// or wss:// connection, then send a ping frame and wait for the pong. Reports handshake time and ping round trip.",
+      title: "Handshake WebSocket",
+      description: "Abre uma conexão ws:// ou wss://, manda um frame de ping e espera o pong. Retorna o tempo do handshake e o RTT do ping.",
       inputSchema: {
-        url: z.string().url().describe("ws:// or wss:// URL"),
-        headers: headers.optional().describe("Extra handshake headers, e.g. Authorization or Origin")
+        url: z.string().url().describe("URL ws:// ou wss://"),
+        headers: headers.optional().describe("Headers extras do handshake, ex.: Authorization ou Origin")
       },
       annotations: probe
     },
@@ -244,12 +244,12 @@ export function createServer(): McpServer {
   server.registerTool(
     "grpc_health_check",
     {
-      title: "gRPC health check",
-      description: "Call the standard grpc.health.v1.Health/Check method on a gRPC server and return its serving status.",
+      title: "Health check gRPC",
+      description: "Chama o método padrão grpc.health.v1.Health/Check num servidor gRPC e retorna o status.",
       inputSchema: {
-        target: z.string().min(3).max(300).describe("host:port, e.g. api.example.com:443 or [2001:db8::1]:50051"),
-        service_name: z.string().max(256).default("").describe("Service to check; empty string checks the whole server"),
-        use_tls: z.boolean().optional().describe("Use TLS. Defaults to true when the port is 443, false otherwise")
+        target: z.string().min(3).max(300).describe("host:porta, ex.: api.exemplo.com.br:443 ou [2001:db8::1]:50051"),
+        service_name: z.string().max(256).default("").describe("Serviço a checar; string vazia checa o servidor inteiro"),
+        use_tls: z.boolean().optional().describe("Usar TLS. Padrão: true na porta 443, false nas demais")
       },
       annotations: probe
     },
@@ -259,13 +259,13 @@ export function createServer(): McpServer {
   server.registerTool(
     "http_rate_limit_stress",
     {
-      title: "Rate limit check",
+      title: "Teste de rate limit",
       description:
-        "Send a short burst of GET requests (up to 100) and report the status code distribution and latency percentiles, to confirm a WAF, gateway or ingress starts answering 429. Only use against systems you are allowed to test.",
+        "Envia uma rajada curta de GETs (até 100) e retorna a distribuição de códigos de status e os percentis de latência, para confirmar se WAF, gateway ou ingress começa a responder 429. Use só em sistemas que você tem autorização para testar.",
       inputSchema: {
-        url: z.string().url().describe("Full http:// or https:// URL"),
-        requests_count: z.number().int().min(1).max(100).default(30).describe("Total requests (1-100)"),
-        concurrency: z.number().int().min(1).max(20).default(5).describe("Parallel requests (1-20)")
+        url: z.string().url().describe("URL completa http:// ou https://"),
+        requests_count: z.number().int().min(1).max(100).default(30).describe("Total de requisições (1-100)"),
+        concurrency: z.number().int().min(1).max(20).default(5).describe("Requisições em paralelo (1-20)")
       },
       annotations: { ...probe, readOnlyHint: false, idempotentHint: false }
     },

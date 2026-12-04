@@ -1,8 +1,8 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.heraque/debugtools-mcp",
-  "title": "debugTools network diagnostics",
-  "description": "Network diagnostics for AI agents: DNS, ping, traceroute, MTU, ports, TLS, HTTP timings, gRPC.",
+  "title": "debugTools: diagnóstico de rede",
+  "description": "Diagnóstico de rede para agentes de IA: DNS, ping, traceroute, MTU, portas, TLS, HTTP e gRPC.",
   "repository": {
     "url": "https://github.com/heraque/debugTools",
     "source": "github",
@@ -16,14 +16,23 @@
       "identifier": "debugtools-mcp",
       "version": "1.0.3",
       "runtimeHint": "npx",
-      "transport": { "type": "stdio" }
+      "transport": {
+        "type": "stdio"
+      }
     },
     {
       "registryType": "oci",
       "identifier": "ghcr.io/heraque/debugtools-mcp:v1.0.3",
       "runtimeHint": "docker",
-      "transport": { "type": "stdio" },
-      "packageArguments": [{ "type": "positional", "value": "--stdio" }]
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "--stdio"
+        }
+      ]
     }
   ]
 }

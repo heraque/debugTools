@@ -37,7 +37,7 @@ RUN apk add --no-cache \
 
 # Expõe metadados padrao para rastreabilidade e compatibilidade com tooling OCI.
 LABEL org.opencontainers.image.title="debugTools" \
-      org.opencontainers.image.description="Non-root network debug image for kubectl debug: dig, curl, openssl, ss, mtr, jq" \
+      org.opencontainers.image.description="Imagem de debug de rede não-root para kubectl debug: dig, curl, openssl, ss, mtr, jq" \
       org.opencontainers.image.source="https://github.com/heraque/debugTools" \
       org.opencontainers.image.licenses="MIT"
 

@@ -2,14 +2,14 @@
 
 [![ci](https://github.com/heraque/debugTools/actions/workflows/ci.yml/badge.svg)](https://github.com/heraque/debugTools/actions/workflows/ci.yml)
 [![publish](https://github.com/heraque/debugTools/actions/workflows/publish.yml/badge.svg)](https://github.com/heraque/debugTools/actions/workflows/publish.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Licença: MIT](https://img.shields.io/badge/licen%C3%A7a-MIT-blue.svg)](LICENSE)
 
-Network troubleshooting tools for people and for AI agents. Two independent pieces:
+[Read in English](README.en.md)
 
-- **[`debugtools-mcp`](mcp-server/)**: an [MCP](https://modelcontextprotocol.io) server with 15 network diagnostic tools (DNS, ping, traceroute, path MTU, TCP/UDP ports, TLS, HTTP/1.1 and HTTP/2 timings, WebSocket, gRPC health, rate limits). Plug it into Claude, Cursor, VS Code or your own agent.
-- **[`debugtools`](#debugtools-image)**: a small non-root container image for `kubectl debug`, with `dig`, `curl`, `openssl`, `ss`, `mtr`, `jq` and friends. Works in pods that enforce `runAsNonRoot`.
+Ferramentas de troubleshooting de rede para pessoas e para agentes de IA. São duas peças independentes:
 
-[Leia em português](README.pt-BR.md)
+- **[`debugtools-mcp`](mcp-server/)**: um servidor [MCP](https://modelcontextprotocol.io) com 15 ferramentas de diagnóstico de rede (DNS, ping, traceroute, MTU do caminho, portas TCP/UDP, TLS, tempos de HTTP/1.1 e HTTP/2, WebSocket, health check gRPC, rate limit). Funciona com Claude, Cursor, VS Code ou com o seu próprio agente.
+- **[`debugtools`](#imagem-debugtools)**: uma imagem de container pequena e não-root para `kubectl debug`, com `dig`, `curl`, `openssl`, `ss`, `mtr`, `jq` e afins. Roda em pods que exigem `runAsNonRoot`.
 
 ## debugtools-mcp
 
@@ -26,17 +26,56 @@ claude mcp add debugtools -- npx -y debugtools-mcp
 }
 ```
 
-Then ask things like "is the certificate on api.example.com about to expire?", "does example.com resolve the same on Google and Cloudflare?" or "is port 5432 on 10.0.3.7 filtered or closed?".
+Depois é só perguntar: "o certificado de api.exemplo.com.br vence quando?", "exemplo.com.br resolve igual no Google e na Cloudflare?", "a porta 5432 do 10.0.3.7 está fechada ou filtrada?".
 
-Probes run from wherever the server runs, so the same server answers different questions depending on where you put it: your laptop, a VPS outside your network (to see what internet users see), or a pod inside a cluster. It speaks stdio and Streamable HTTP, so it can run locally or remotely.
+### Onde rodar
 
-Full tool list, Docker and Kubernetes setup, HTTP transport and security notes: **[mcp-server/README.md](mcp-server/README.md)**.
+Os testes saem da máquina onde o servidor está instalado. O resultado mostra o que *aquela* máquina enxerga: os resolvers DNS dela, a rota dela até o destino, o IP público dela. Escolha o lugar pela pergunta que você quer responder:
 
-## debugtools image
+| Onde | Responde perguntas como |
+|---|---|
+| No seu notebook | "Eu alcanço esse host? O certificado é válido? O que o DNS devolve daqui?" |
+| Numa VPS fora da sua rede | "O que um usuário na internet vê? A origem está exposta atrás da CDN? O WAF está limitando requisições?" |
+| Num pod dentro do cluster | "Os workloads alcançam esse serviço? O DNS do cluster resolve? Qual o MTU da rede overlay?" |
 
-`ghcr.io/heraque/debugtools` · Alpine 3.25 · UID/GID `10001` · `linux/amd64` and `linux/arm64`
+Dá para registrar mais de uma instância no mesmo cliente, por exemplo `rede-fora` (na VPS) e `rede-dentro` (no cluster), e pedir para o agente comparar as duas visões.
 
-A replacement for `nicolaka/netshoot` when the target workload requires `runAsNonRoot` or a stricter security policy.
+### Docker e acesso remoto
+
+Local via Docker, sem instalar nada além do Docker:
+
+```json
+{
+  "mcpServers": {
+    "debugtools": {
+      "command": "docker",
+      "args": ["run", "-i", "--rm", "ghcr.io/heraque/debugtools-mcp:latest", "--stdio"]
+    }
+  }
+}
+```
+
+Remoto, via HTTP (Streamable HTTP em `/mcp`, SSE legado em `/sse`):
+
+```bash
+docker run -d --name debugtools-mcp --restart unless-stopped \
+  -p 3000:3000 \
+  -e MCP_API_KEY="$(openssl rand -hex 32)" \
+  ghcr.io/heraque/debugtools-mcp:latest
+
+claude mcp add --transport http debugtools https://mcp.exemplo.com.br/mcp \
+  --header "Authorization: Bearer $MCP_API_KEY"
+```
+
+O transporte HTTP não sobe sem `MCP_API_KEY`. Coloque TLS na frente (Caddy, nginx, load balancer, Ingress) antes de expor na internet.
+
+Lista completa de ferramentas, Kubernetes, variáveis de ambiente e notas de segurança: **[mcp-server/README.md](mcp-server/README.md)**.
+
+## Imagem debugtools
+
+`ghcr.io/heraque/debugtools` · Alpine 3.25 · UID/GID `10001` · `linux/amd64` e `linux/arm64`
+
+Substitui o `nicolaka/netshoot` quando o workload alvo exige `runAsNonRoot` ou uma política de segurança mais rígida.
 
 ```bash
 kubectl debug pod/app-123 -n app-ns -it \
@@ -45,37 +84,37 @@ kubectl debug pod/app-123 -n app-ns -it \
   -- bash
 ```
 
-Or as a standalone pod in the cluster:
+Ou como pod avulso no cluster:
 
 ```bash
 kubectl apply -f k8s/debugtools-pod.yaml
 kubectl exec -it pod/debugtools -- bash
 ```
 
-The pod runs `sleep infinity` so it stays up without a TTY. Delete it when you're done.
+O pod roda `sleep infinity` para continuar de pé sem TTY. Apague quando terminar.
 
-### What's inside
+### O que tem dentro
 
-| Area | Tools |
+| Área | Ferramentas |
 |---|---|
 | DNS | `dig`, `nslookup` (bind-tools) |
-| Connectivity | `curl`, `wget`, `nc` (netcat-openbsd), `socat`, `ping`, `mtr` |
-| Sockets and routes | `ip`, `ss` (iproute2) |
+| Conectividade | `curl`, `wget`, `nc` (netcat-openbsd), `socat`, `ping`, `mtr` |
+| Sockets e rotas | `ip`, `ss` (iproute2) |
 | TLS | `openssl`, `ca-certificates` |
-| Processes | `ps`, `top` (procps), util-linux |
+| Processos | `ps`, `top` (procps), util-linux |
 | Parsing | `jq`, `yq`, `gawk`, `sed`, `grep`, `python3` |
 | Shell | `bash`, coreutils, findutils, `file`, busybox-extras |
 
-### What's not inside, on purpose
+### O que fica de fora, de propósito
 
-`kubectl`, `helm`, `tcpdump`, database clients, compilers. They add size and attack surface, and most read-only network debugging doesn't need them. A package gets added when there's a recurring, real troubleshooting case for it.
+`kubectl`, `helm`, `tcpdump`, clientes de banco, compiladores. Aumentam tamanho e superfície de ataque, e a maior parte do debug de rede read-only não precisa deles. Um pacote entra quando existe um caso real e recorrente de troubleshooting que justifique.
 
-### Typical checks
+### Checagens comuns
 
 ```bash
-dig +short my-service.my-ns.svc.cluster.local
+dig +short meu-servico.meu-ns.svc.cluster.local
 curl -sv https://kubernetes.default.svc:443/healthz -k
-openssl s_client -connect api.internal:443 -servername api.internal </dev/null | openssl x509 -noout -dates -issuer
+openssl s_client -connect api.interna:443 -servername api.interna </dev/null | openssl x509 -noout -dates -issuer
 ss -tlnp
 ip route
 mtr -rwc 5 10.0.0.1
@@ -88,18 +127,18 @@ docker build -t debugtools:dev .
 docker run --rm debugtools:dev sh -c 'id && dig -v && openssl version && jq --version'
 ```
 
-Images are published to GHCR for every GitHub release by the [`publish`](.github/workflows/publish.yml) workflow, with build provenance attestations. Check the platforms of a tag with:
+As imagens são publicadas no GHCR a cada release do GitHub pelo workflow [`publish`](.github/workflows/publish.yml), com atestado de proveniência do build. Para conferir as plataformas de uma tag:
 
 ```bash
 docker buildx imagetools inspect ghcr.io/heraque/debugtools:latest
 ```
 
-## Contributing
+## Contribuindo
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Security reports: [SECURITY.md](SECURITY.md).
+Veja [CONTRIBUTING.md](CONTRIBUTING.md). Vulnerabilidades: [SECURITY.md](SECURITY.md).
 
-If this saved you time during an incident, a star helps other people find it.
+Se isso te ajudou num incidente, uma estrela ajuda outras pessoas a encontrar o projeto.
 
-## License
+## Licença
 
 [MIT](LICENSE)

@@ -67,7 +67,7 @@ jobs:
             description: Imagem de debug não-root para kubectl debug (DNS, TCP, TLS, HTTP, sockets)
           - image: debugtools-mcp
             context: mcp-server
-            description: MCP server for network diagnostics (DNS, ping, traceroute, MTU, ports, TLS, HTTP, WebSocket, gRPC)
+            description: Servidor MCP de diagnóstico de rede (DNS, ping, traceroute, MTU, portas, TLS, HTTP, WebSocket, gRPC)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

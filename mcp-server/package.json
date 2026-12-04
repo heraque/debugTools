@@ -1,7 +1,7 @@
 {
   "name": "debugtools-mcp",
   "version": "1.0.3",
-  "description": "MCP server for network diagnostics: DNS, ping, traceroute, MTU, TCP/UDP ports, TLS, HTTP/1.1/2/3 timings, WebSocket, gRPC health and rate limits.",
+  "description": "Servidor MCP de diagnóstico de rede: DNS, ping, traceroute, MTU, portas TCP/UDP, TLS, tempos HTTP, WebSocket, health check gRPC e rate limit.",
   "mcpName": "io.github.heraque/debugtools-mcp",
   "keywords": [
     "mcp",

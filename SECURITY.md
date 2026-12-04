@@ -1,13 +1,13 @@
-# Security
+# Segurança
 
-Report vulnerabilities privately through [GitHub Security Advisories](https://github.com/heraque/debugTools/security/advisories/new), not in public issues.
+Reporte vulnerabilidades de forma privada pelo [GitHub Security Advisories](https://github.com/heraque/debugTools/security/advisories/new), não em issues públicas.
 
-Only the latest release gets fixes.
+Só a release mais recente recebe correções.
 
-Things that count as vulnerabilities here:
+O que conta como vulnerabilidade aqui:
 
-- a way to run commands or pass extra arguments to `ping`, `mtr`, `traceroute`, `whois` or `curl` through tool input;
-- a way to call the HTTP transport without a valid `MCP_API_KEY`;
-- a way to make either image run as root or gain privileges.
+- um jeito de executar comandos ou passar argumentos extras para `ping`, `mtr`, `traceroute`, `whois` ou `curl` pelo input de uma ferramenta;
+- um jeito de chamar o transporte HTTP sem uma `MCP_API_KEY` válida;
+- um jeito de fazer qualquer uma das imagens rodar como root ou ganhar privilégios.
 
-The MCP server is a network probe by design: anyone holding the API key can make it connect to any host and port it can reach, including private addresses. That is expected behavior, not a bug. See "Security" in [mcp-server/README.md](mcp-server/README.md#security).
+O servidor MCP é uma sonda de rede por definição: quem tem a chave consegue fazer ele conectar em qualquer host e porta que ele alcança, inclusive endereços privados. Isso é o comportamento esperado, não um bug. Veja "Segurança" em [mcp-server/README.md](mcp-server/README.md#segurança).

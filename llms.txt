@@ -1,24 +1,24 @@
 # debugTools
 
-> Network diagnostics for AI agents and for people. `debugtools-mcp` is an MCP (Model Context Protocol) server with 15 network tools that any MCP client can use: Claude Desktop, Claude Code, Cursor, VS Code, Windsurf or a custom agent. `debugtools` is a non-root container image for `kubectl debug`.
+> Diagnóstico de rede para agentes de IA e para pessoas. O `debugtools-mcp` é um servidor MCP (Model Context Protocol) com 15 ferramentas de rede que qualquer cliente MCP pode usar: Claude Desktop, Claude Code, Cursor, VS Code, Windsurf ou um agente próprio. O `debugtools` é uma imagem de container não-root para `kubectl debug`.
 
-Install the MCP server with `npx -y debugtools-mcp` (stdio) or run `ghcr.io/heraque/debugtools-mcp` in Docker (stdio with `--stdio`, or Streamable HTTP on `/mcp` with a bearer token in `MCP_API_KEY`). Probes run from the machine hosting the server, so the results reflect that machine's DNS, route and public IP: run it on a laptop, a VPS outside your network, or a pod in a Kubernetes cluster depending on the point of view you need.
+Instalação do servidor MCP: `npx -y debugtools-mcp` (stdio), ou `ghcr.io/heraque/debugtools-mcp` no Docker (stdio com `--stdio`, ou Streamable HTTP em `/mcp` com bearer token em `MCP_API_KEY`). Os testes saem da máquina onde o servidor roda, então o resultado reflete o DNS, a rota e o IP público dela: rode num notebook, numa VPS fora da sua rede ou num pod no cluster, conforme o ponto de vista que você precisa.
 
-Tools: dns_propagation_check, icmp_ping, mtu_path_discovery, trace_route, whois_domain_lookup, bgp_asn_lookup, tcp_port_probe, udp_port_probe, tls_cipher_audit, ssl_certificate_check, cdn_bypass_probe, http_detailed_probe, websocket_handshake_test, grpc_health_check, http_rate_limit_stress.
+Ferramentas: dns_propagation_check, icmp_ping, mtu_path_discovery, trace_route, whois_domain_lookup, bgp_asn_lookup, tcp_port_probe, udp_port_probe, tls_cipher_audit, ssl_certificate_check, cdn_bypass_probe, http_detailed_probe, websocket_handshake_test, grpc_health_check, http_rate_limit_stress.
 
-## Docs
+## Documentação
 
-- [MCP server README](https://github.com/heraque/debugTools/blob/main/mcp-server/README.md): tools, client configuration, Docker, Kubernetes, HTTP transport, security
-- [Project README](https://github.com/heraque/debugTools/blob/main/README.md): overview and the kubectl debug image
-- [README em português](https://github.com/heraque/debugTools/blob/main/README.pt-BR.md)
+- [README do servidor MCP](https://github.com/heraque/debugTools/blob/main/mcp-server/README.md): ferramentas, configuração de clientes, Docker, Kubernetes, transporte HTTP, segurança
+- [README do projeto](https://github.com/heraque/debugTools/blob/main/README.md): visão geral e a imagem para kubectl debug
+- [README in English](https://github.com/heraque/debugTools/blob/main/README.en.md)
 
-## Packages
+## Pacotes
 
 - [npm: debugtools-mcp](https://www.npmjs.com/package/debugtools-mcp)
 - [ghcr.io/heraque/debugtools-mcp](https://github.com/heraque/debugTools/pkgs/container/debugtools-mcp)
 - [ghcr.io/heraque/debugtools](https://github.com/heraque/debugTools/pkgs/container/debugtools)
 
-## Optional
+## Opcional
 
-- [MCP Registry entry (server.json)](https://github.com/heraque/debugTools/blob/main/mcp-server/server.json)
-- [Security policy](https://github.com/heraque/debugTools/blob/main/SECURITY.md)
+- [Entrada no MCP Registry (server.json)](https://github.com/heraque/debugTools/blob/main/mcp-server/server.json)
+- [Política de segurança](https://github.com/heraque/debugTools/blob/main/SECURITY.md)

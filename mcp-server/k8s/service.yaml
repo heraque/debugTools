@@ -1,6 +1,6 @@
-# LoadBalancer gives the server a public IP. The bearer token travels in a header, so put
-# TLS in front of it (an Ingress with a certificate, or a TLS-terminating load balancer)
-# before exposing it to the internet. For in-cluster use only, change the type to ClusterIP.
+# LoadBalancer dá um IP público ao servidor. O bearer token viaja num header, então coloque
+# TLS na frente (Ingress com certificado ou load balancer que termina TLS) antes de expor
+# na internet. Se só o cluster vai usar, troque o type para ClusterIP.
 apiVersion: v1
 kind: Service
 metadata:

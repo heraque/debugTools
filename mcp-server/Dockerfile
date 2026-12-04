@@ -14,12 +14,12 @@ RUN npm run build && npm prune --omit=dev --ignore-scripts
 # ---- runtime ----
 FROM node:26-alpine3.24
 
-# Binaries called by the probes:
+# Binários chamados pelas sondas:
 #   bind-tools  dig, nslookup
-#   iputils     ping with -M do (Don't Fragment) for MTU discovery
+#   iputils     ping com -M do (Don't Fragment) para descoberta de MTU
 #   mtr, traceroute
 #   whois
-#   curl        HTTP/3 probe
+#   curl        sonda HTTP/3
 RUN apk add --no-cache \
     bind-tools \
     ca-certificates \
@@ -30,7 +30,7 @@ RUN apk add --no-cache \
     whois
 
 LABEL org.opencontainers.image.title="debugtools-mcp" \
-      org.opencontainers.image.description="MCP server for network diagnostics: DNS, ping, traceroute, MTU, ports, TLS, HTTP/1.1/2/3, WebSocket, gRPC" \
+      org.opencontainers.image.description="Servidor MCP de diagnóstico de rede: DNS, ping, traceroute, MTU, portas, TLS, HTTP, WebSocket, gRPC" \
       org.opencontainers.image.source="https://github.com/heraque/debugTools" \
       org.opencontainers.image.licenses="MIT" \
       io.modelcontextprotocol.server.name="io.github.heraque/debugtools-mcp"
@@ -44,8 +44,8 @@ COPY --from=builder /usr/src/app/package.json ./
 COPY --from=builder /usr/src/app/node_modules ./node_modules
 COPY --from=builder /usr/src/app/dist ./dist
 
-# ping runs without setuid: it uses unprivileged ICMP sockets (net.ipv4.ping_group_range),
-# which Docker and containerd enable by default.
+# O ping roda sem setuid: usa sockets ICMP sem privilégio (net.ipv4.ping_group_range),
+# que Docker e containerd habilitam por padrão.
 USER node
 EXPOSE 3000
 
