@@ -2,8 +2,7 @@ name: publish
 
 on:
   release:
-    types:
-      - published
+    types: [published]
   workflow_dispatch:
     inputs:
       image_tag:
@@ -12,112 +11,149 @@ on:
         default: manual
         type: string
       publish_latest:
-        description: Atualizar tambem a tag latest
+        description: Atualizar também a tag latest
         required: true
-        default: true
+        default: false
         type: boolean
 
 permissions:
   contents: read
-  packages: write
-  attestations: write
-  id-token: write
 
+# Nunca cancela uma publicação em andamento: um push interrompido deixa manifest pela metade.
 concurrency:
   group: publish-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
-  docker:
+  test:
     runs-on: ubuntu-latest
-
+    defaults:
+      run:
+        working-directory: mcp-server
     steps:
-      # Baixa o repositorio para montar a imagem a partir do Dockerfile versionado.
-      - name: Checkout
-        uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: mcp-server/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      # A tag da release precisa bater com a versão do package.json e do server.json.
+      - name: Check version
+        if: github.event_name == 'release'
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          pkg="$(node -p 'require("./package.json").version')"
+          srv="$(node -p 'require("./server.json").version')"
+          echo "tag=$tag package.json=$pkg server.json=$srv"
+          test "$tag" = "$pkg" && test "$tag" = "$srv"
 
-      # Habilita emulacao para publicar amd64 e arm64 a partir do runner padrao.
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v4
+  docker:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      attestations: write
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: debugtools
+            context: .
+            description: Imagem de debug não-root para kubectl debug (DNS, TCP, TLS, HTTP, sockets)
+          - image: debugtools-mcp
+            context: mcp-server
+            description: MCP server for network diagnostics (DNS, ping, traceroute, MTU, ports, TLS, HTTP, WebSocket, gRPC)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # Prepara o builder Buildx com suporte a multiplataforma e cache.
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+      # Emulação para gerar arm64 no runner amd64.
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      # Faz login no GHCR usando o token nativo do workflow, como recomendado pela documentacao do GitHub.
-      - name: Log in to GHCR
-        uses: docker/login-action@v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Gera tags OCI a partir da release publicada para debugtools.
-      - name: Extract Docker metadata for debugtools
-        id: meta-debugtools
-        uses: docker/metadata-action@v6
+      - name: Metadata
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
-          images: ghcr.io/${{ github.repository_owner }}/debugtools
+          images: ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}
           tags: |
             type=raw,value=${{ github.event.release.tag_name }},enable=${{ github.event_name == 'release' }}
-            type=raw,value=${{ github.event.inputs.image_tag }},enable=${{ github.event_name == 'workflow_dispatch' }}
-            type=raw,value=latest,enable=${{ github.event_name == 'release' && github.event.release.prerelease == false }}
-            type=raw,value=latest,enable=${{ github.event_name == 'workflow_dispatch' && github.event.inputs.publish_latest == 'true' }}
+            type=raw,value=${{ inputs.image_tag }},enable=${{ github.event_name == 'workflow_dispatch' }}
+            type=raw,value=latest,enable=${{ (github.event_name == 'release' && !github.event.release.prerelease) || (github.event_name == 'workflow_dispatch' && inputs.publish_latest) }}
+          labels: |
+            org.opencontainers.image.title=${{ matrix.image }}
+            org.opencontainers.image.description=${{ matrix.description }}
+            org.opencontainers.image.licenses=MIT
+          annotations: |
+            org.opencontainers.image.description=${{ matrix.description }}
 
-      # Monta a imagem, roda o build multiplataforma e publica no GHCR para debugtools.
-      - name: Build and push debugtools
-        id: build-debugtools
-        uses: docker/build-push-action@v7
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
-          context: .
-          file: ./Dockerfile
+          context: ${{ matrix.context }}
           platforms: linux/amd64,linux/arm64
           pull: true
           push: true
-          tags: ${{ steps.meta-debugtools.outputs.tags }}
-          labels: ${{ steps.meta-debugtools.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          annotations: ${{ steps.meta.outputs.annotations }}
+          # Escopo por imagem: sem isso as duas imagens disputam a mesma entrada de cache.
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
 
-      # Publica atestacao de proveniencia da imagem debugtools publicada no GHCR.
-      - name: Attest build provenance for debugtools
-        uses: actions/attest-build-provenance@v4
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-name: ghcr.io/${{ github.repository_owner }}/debugtools
-          subject-digest: ${{ steps.build-debugtools.outputs.digest }}
+          subject-name: ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}
+          subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
 
-      # Gera tags OCI a partir da release publicada para debugtools-mcp.
-      - name: Extract Docker metadata for debugtools-mcp
-        id: meta-mcp
-        uses: docker/metadata-action@v6
+  # Publica no npm (habilita "npx debugtools-mcp"). Ligue criando a variável de repositório
+  # NPM_PUBLISH=true depois de configurar o trusted publishing no npmjs.com.
+  npm:
+    needs: test
+    if: github.event_name == 'release' && vars.NPM_PUBLISH == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: mcp-server
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          images: ghcr.io/${{ github.repository_owner }}/debugtools-mcp
-          tags: |
-            type=raw,value=${{ github.event.release.tag_name }},enable=${{ github.event_name == 'release' }}
-            type=raw,value=${{ github.event.inputs.image_tag }},enable=${{ github.event_name == 'workflow_dispatch' }}
-            type=raw,value=latest,enable=${{ github.event_name == 'release' && github.event.release.prerelease == false }}
-            type=raw,value=latest,enable=${{ github.event_name == 'workflow_dispatch' && github.event.inputs.publish_latest == 'true' }}
+          node-version: 26
+          registry-url: https://registry.npmjs.org
+      - run: npm ci
+      - run: npm publish --provenance --access public
 
-      # Monta a imagem, roda o build multiplataforma e publica no GHCR para o mcp-server.
-      - name: Build and push debugtools-mcp
-        id: build-mcp
-        uses: docker/build-push-action@v7
-        with:
-          context: ./mcp-server
-          file: ./mcp-server/Dockerfile
-          platforms: linux/amd64,linux/arm64
-          pull: true
-          push: true
-          tags: ${{ steps.meta-mcp.outputs.tags }}
-          labels: ${{ steps.meta-mcp.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
-      # Publica atestacao de proveniencia da imagem debugtools-mcp publicada no GHCR.
-      - name: Attest build provenance for debugtools-mcp
-        uses: actions/attest-build-provenance@v4
-        with:
-          subject-name: ghcr.io/${{ github.repository_owner }}/debugtools-mcp
-          subject-digest: ${{ steps.build-mcp.outputs.digest }}
-          push-to-registry: true
+  # Publica no MCP Registry oficial (registry.modelcontextprotocol.io), de onde clientes e
+  # catálogos de MCP descobrem servidores. Ligue com a variável MCP_REGISTRY_PUBLISH=true.
+  mcp-registry:
+    needs: [docker, npm]
+    if: always() && github.event_name == 'release' && vars.MCP_REGISTRY_PUBLISH == 'true' && needs.docker.result == 'success' && needs.npm.result != 'failure'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: mcp-server
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install mcp-publisher
+        run: curl -fsSL https://github.com/modelcontextprotocol/registry/releases/download/v1.8.21/mcp-publisher_linux_amd64.tar.gz | tar xz mcp-publisher
+      - run: ./mcp-publisher login github-oidc
+      - run: ./mcp-publisher publish

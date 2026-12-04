@@ -1,5 +1,5 @@
-# Usa a release estavel mais nova do Alpine verificada em 19/05/2026.
-FROM alpine:3.23.4
+# Alpine estável mais recente em 04/12/2026.
+FROM alpine:3.25.0
 
 # Define shell estrito para falhar cedo durante a montagem da imagem.
 SHELL ["/bin/sh", "-euxo", "pipefail", "-c"]
@@ -37,7 +37,7 @@ RUN apk add --no-cache \
 
 # Expõe metadados padrao para rastreabilidade e compatibilidade com tooling OCI.
 LABEL org.opencontainers.image.title="debugTools" \
-      org.opencontainers.image.description="Imagem enxuta de diagnostico SRE nao-root para containers efemeros no Kubernetes" \
+      org.opencontainers.image.description="Non-root network debug image for kubectl debug: dig, curl, openssl, ss, mtr, jq" \
       org.opencontainers.image.source="https://github.com/heraque/debugTools" \
       org.opencontainers.image.licenses="MIT"
 

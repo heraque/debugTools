@@ -15,6 +15,9 @@ function testTlsVersion(hostname: string, port: number, version: tls.SecureVersi
         servername: hostname,
         minVersion: version,
         maxVersion: version,
+        // OpenSSL 3 refuses TLS 1.0/1.1 at the default security level, which would report
+        // every legacy version as unsupported. Level 0 lets the handshake show what the server accepts.
+        ciphers: "ALL:@SECLEVEL=0",
         rejectUnauthorized: false // We check support, not validity
       }, () => {
         const cipher = socket.getCipher();
@@ -55,9 +58,6 @@ export async function tlsCipherAudit(hostname: string, port = 443) {
   };
 
   const results: Record<string, any> = {};
-  
-  // Note: SSLv3 is completely deprecated and removed in modern Node.js runtimes. We explicitly report it.
-  results["SSLv3"] = { supported: false, error: "SSLv3 is deprecated and not supported by the Node.js runtime" };
 
   await Promise.all(
     Object.entries(versions).map(async ([verKey, verName]) => {
@@ -65,10 +65,16 @@ export async function tlsCipherAudit(hostname: string, port = 443) {
     })
   );
 
+  const accepted = Object.entries(results).filter(([, r]) => r.supported).map(([name]) => name);
+
   return {
     hostname: cleanHost,
     port: cleanPort,
-    audit_results: results
+    accepted_versions: accepted,
+    legacy_versions_accepted: accepted.some(v => v === "TLS 1.0" || v === "TLS 1.1"),
+    audit_results: results,
+    note: "SSLv3 is not tested: OpenSSL in Node.js is built without it.",
+    openssl_version: process.versions.openssl
   };
 }
 
@@ -106,7 +112,7 @@ export async function sslCertificateCheck(hostname: string, port = 443) {
       // Parse expiration
       const validFrom = cert.valid_from;
       const validTo = cert.valid_to;
-      const daysRemaining = Math.max(0, Math.round((new Date(validTo).getTime() - Date.now()) / (1000 * 60 * 60 * 24)));
+      const daysRemaining = Math.floor((new Date(validTo).getTime() - Date.now()) / (1000 * 60 * 60 * 24));
 
       resolve({
         hostname: cleanHost,
@@ -118,10 +124,11 @@ export async function sslCertificateCheck(hostname: string, port = 443) {
         valid_from: validFrom,
         valid_to: validTo,
         days_remaining: daysRemaining,
+        expired: daysRemaining < 0,
         fingerprint: cert.fingerprint,
         fingerprint256: cert.fingerprint256,
         serial_number: cert.serialNumber,
-        sans: cert.subjectaltname ? cert.subjectaltname.split(", ").map(s => s.replace("DNS:", "")) : [],
+        sans: cert.subjectaltname ? cert.subjectaltname.split(", ").map(s => s.replace(/^(DNS|IP Address):/, "")) : [],
         certificate_chain_length: getChainLength(cert)
       });
     });
@@ -172,7 +179,7 @@ function getChainLength(cert: tls.PeerCertificate): number {
 /**
  * 3. cdn_bypass_probe
  */
-export async function cdnBypassProbe(originIp: string, domain: string, port = 443): Promise<any> {
+export async function cdnBypassProbe(originIp: string, domain: string, port = 443, userAgent = "debugtools-mcp"): Promise<any> {
   const cleanIp = validateTarget(originIp);
   const cleanDomain = validateTarget(domain);
   const cleanPort = validatePort(port);
@@ -188,9 +195,10 @@ export async function cdnBypassProbe(originIp: string, domain: string, port = 44
       servername: cleanDomain, // Sets the correct SNI TLS header
       headers: {
         "Host": cleanDomain,  // Sets the correct HTTP Host header
-        "User-Agent": "MCP-SRE-Agent-Hermes-Bypass-Probe/1.0"
+        "User-Agent": userAgent
       },
       rejectUnauthorized: false, // Bypass certificate validation checks
+      agent: false,
       timeout: 4000
     };
 
@@ -205,10 +213,12 @@ export async function cdnBypassProbe(originIp: string, domain: string, port = 44
         }
       }
 
+      res.destroy(); // headers are enough; do not download the body
       resolve({
         origin_ip: cleanIp,
         domain: cleanDomain,
         port: cleanPort,
+        success: true,
         status_code: res.statusCode,
         status_message: res.statusMessage,
         duration_ms: parseFloat(durationMs.toFixed(2)),

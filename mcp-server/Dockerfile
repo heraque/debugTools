@@ -1,55 +1,55 @@
-# =========================================================
-# Stage 1: Build the TypeScript server
-# =========================================================
-FROM node:20-alpine AS builder
+# syntax=docker/dockerfile:1
 
+# ---- build ----
+FROM node:26-alpine3.24 AS builder
 WORKDIR /usr/src/app
 
-COPY package*.json tsconfig.json ./
-RUN npm ci
+COPY package.json package-lock.json tsconfig.json ./
+RUN npm ci --ignore-scripts
 
+COPY scripts/ ./scripts
 COPY src/ ./src
-RUN npm run build
+RUN npm run build && npm prune --omit=dev --ignore-scripts
 
-# =========================================================
-# Stage 2: Clean and secure lightweight production runner
-# =========================================================
-FROM node:20-alpine
+# ---- runtime ----
+FROM node:26-alpine3.24
 
-# Set Node environment
-ENV NODE_ENV=production
-
-# Install essential system-level networking tools needed by binary probes
-# - bind-tools: provides 'dig' and 'nslookup'
-# - iputils: provides robust 'ping' supporting -M do (DF flags) and high-resolution timing
-# - mtr: provides My Traceroute
-# - traceroute: fallback hops mapping
-# - curl: L7 detailed client (supports HTTP/1, HTTP/2, and depending on build, HTTP/3)
+# Binaries called by the probes:
+#   bind-tools  dig, nslookup
+#   iputils     ping with -M do (Don't Fragment) for MTU discovery
+#   mtr, traceroute
+#   whois
+#   curl        HTTP/3 probe
 RUN apk add --no-cache \
     bind-tools \
+    ca-certificates \
+    curl \
     iputils \
     mtr \
     traceroute \
-    curl
+    whois
+
+LABEL org.opencontainers.image.title="debugtools-mcp" \
+      org.opencontainers.image.description="MCP server for network diagnostics: DNS, ping, traceroute, MTU, ports, TLS, HTTP/1.1/2/3, WebSocket, gRPC" \
+      org.opencontainers.image.source="https://github.com/heraque/debugTools" \
+      org.opencontainers.image.licenses="MIT" \
+      io.modelcontextprotocol.server.name="io.github.heraque/debugtools-mcp"
+
+ENV NODE_ENV=production \
+    MCP_TRANSPORT=http \
+    PORT=3000
 
 WORKDIR /usr/src/app
-
-COPY package*.json ./
-RUN npm ci --only=production
-
-# Copy compiled JavaScript from builder stage
+COPY --from=builder /usr/src/app/package.json ./
+COPY --from=builder /usr/src/app/node_modules ./node_modules
 COPY --from=builder /usr/src/app/dist ./dist
-COPY src/utils/health.proto ./dist/utils/health.proto
 
-# Ensure system ping has setuid permission so non-root 'node' user can execute ICMP probes safely
-RUN chmod u+s /bin/ping || true
-
-# Switch to standard non-privileged node user for high security
+# ping runs without setuid: it uses unprivileged ICMP sockets (net.ipv4.ping_group_range),
+# which Docker and containerd enable by default.
 USER node
-
-# Expose SSE listener port
 EXPOSE 3000
 
-ENV PORT=3000
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s \
+  CMD wget -qO- "http://127.0.0.1:${PORT}/healthz" >/dev/null || exit 1
 
-CMD ["node", "dist/index.js"]
+ENTRYPOINT ["node", "dist/index.js"]
