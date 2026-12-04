@@ -77,12 +77,12 @@ export async function icmpPing(target: string, count = 4) {
   const pingCount = Math.min(Math.max(1, count), 20); // Clamp count between 1 and 20
 
   const isWin = os.platform() === "win32";
-  const cmd = isWin ? "ping" : "ping";
   // On Windows, -n specifies count. On Linux/macOS, it's -c.
   const args = isWin ? ["-n", pingCount.toString(), cleanTarget] : ["-c", pingCount.toString(), cleanTarget];
 
   try {
-    const { stdout } = await execFilePromise(cmd, args, { timeout: 10000 });
+    // One packet per second, plus room for DNS resolution and the last reply.
+    const { stdout } = await execFilePromise("ping", args, { timeout: pingCount * 1000 + 5000 });
     return parsePingOutput(stdout, cleanTarget);
   } catch (error: any) {
     // Ping returns non-zero code on complete/partial packet loss
@@ -143,7 +143,7 @@ function parsePingOutput(stdout: string, target: string) {
  */
 export async function mtuPathDiscovery(target: string, startSize = 1500) {
   const cleanTarget = validateTarget(target);
-  let size = Math.min(Math.max(576, startSize), 9000);
+  const size = Math.min(Math.max(576, startSize), 9000);
 
   const platform = os.platform();
   const isLinux = platform === "linux";
@@ -239,7 +239,7 @@ export async function traceRoute(target: string) {
     try {
       // Linux/macOS traceroute: traceroute -n -w 2 -q 1 <target>
       const args = os.platform() === "win32" 
-        ? ["d", cleanTarget] // tracert
+        ? ["-d", cleanTarget] // tracert
         : ["-n", "-w", "2", "-q", "1", cleanTarget];
       const cmd = os.platform() === "win32" ? "tracert" : "traceroute";
       
@@ -306,12 +306,33 @@ export async function bgpAsnLookup(ip: string) {
 
     const queryTarget = `${reverseIp}.${lookupZone}`;
     const resolver = new Resolver();
-    const records = await resolver.resolveTxt(queryTarget);
-    
+    const records = (await resolver.resolveTxt(queryTarget)).map(r => r.join(""));
+
+    // Record format: "ASN | prefix | country | registry | allocated"
+    const origins = records.map(record => {
+      const [asn, prefix, country, registry, allocated] = record.split("|").map(f => f.trim());
+      return { asn, prefix, country, registry, allocated };
+    });
+
+    // A second lookup returns the AS name: "ASN | country | registry | allocated | name"
+    const asns = [...new Set(origins.flatMap(o => (o.asn || "").split(" ").filter(Boolean)))];
+    const asNames: Record<string, string> = {};
+    await Promise.all(
+      asns.map(async asn => {
+        try {
+          const txt = (await resolver.resolveTxt(`AS${asn}.asn.cymru.com`)).map(r => r.join(""))[0];
+          asNames[asn] = txt ? txt.split("|").map(f => f.trim())[4] || "" : "";
+        } catch {
+          asNames[asn] = "";
+        }
+      })
+    );
+
     return {
       ip: cleanIp,
       success: true,
-      cymru_records: records.map(r => r.join(""))
+      origins: origins.map(o => ({ ...o, as_name: (o.asn || "").split(" ").map(a => asNames[a]).filter(Boolean).join(", ") })),
+      cymru_records: records
     };
   } catch (error: any) {
     return {

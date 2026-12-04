@@ -1,205 +1,206 @@
-# Servidor MCP de Diagnósticos de Rede Externos ("de fora para dentro")
+# debugtools-mcp
 
-Este é um servidor **Model Context Protocol (MCP)** altamente especializado em diagnósticos de rede externos. Ele roda exposto à internet (ex: VPS Oracle Cloud) e permite que agentes SRE internos (como o **Hermes**, rodando em clusters Kubernetes privados) executem testes de rede sob a perspectiva de um usuário externo, eliminando pontos cegos causados por CDNs, Firewalls de borda, WAFs e resoluções DNS públicas.
+An MCP server that gives AI assistants and agents a set of network diagnostic tools: DNS lookups across public resolvers, ping, traceroute, path MTU, TCP/UDP port checks, TLS version and certificate checks, HTTP requests with a timing breakdown, WebSocket and gRPC health checks, and a rate limit check.
 
----
+It works with any MCP client: Claude Desktop, Claude Code, Cursor, VS Code, Windsurf, or an agent you wrote with an MCP SDK.
 
-## 🛠️ Canivete Suíço de Ferramentas (Tools)
+```text
+You:    api.example.com is slow for customers in Europe but fine for us. Can you check?
+Agent:  calls dns_propagation_check, http_detailed_probe, trace_route
+        → Google and Cloudflare still resolve the old IP; TLS handshake takes 900 ms
+          because the request goes to the us-east origin...
+```
 
-O servidor expõe as seguintes ferramentas para o MCP:
+## Where you run it matters
 
-### 🌐 Categoria: DNS & Roteamento (L3)
-*   `dns_propagation_check`: Consulta o domínio informado contra múltiplos resolvers DNS (Google `8.8.8.8`, Cloudflare `1.1.1.1`, Quad9 `9.9.9.9` e o resolver local da VPS) para mapear discrepâncias de resolução IP.
-    *   *Argumentos:* `hostname: string`, `record_type: string` (padrão: "A").
-*   `icmp_ping`: Envia pacotes ICMP e retorna latência (min/avg/max/stddev) e perda de pacotes.
-    *   *Argumentos:* `target: string` (IP/Hostname), `count: number` (padrão: 4).
-*   `mtu_path_discovery`: Descobre o MTU máximo do caminho sem fragmentação enviando pings ICMP com a flag DF (*Don't Fragment*) ativa.
-    *   *Argumentos:* `target: string`, `start_size: number` (padrão: 1500).
-*   `trace_route`: Executa um traceroute ou mtr detalhado para listar os saltos de rede entre a VPS e o destino.
-    *   *Argumentos:* `target: string`.
+Every probe runs from the machine where the server is installed. The results show what *that* machine sees: its DNS resolvers, its route to the target, its public IP. Pick the location based on the question:
 
-### 🔌 Categoria: Conectividade de Portas (L4)
-*   `tcp_port_probe`: Tenta estabelecer um handshake TCP básico em uma porta específica para validar se ela está aberta, fechada ou filtrada por Firewall de borda.
-    *   *Argumentos:* `ip: string`, `port: number`, `timeout_ms: number` (padrão: 2000).
-*   `udp_port_probe`: Tenta sondar portas UDP enviando payloads vazios e escutando por respostas ICMP de erro.
-    *   *Argumentos:* `ip: string`, `port: number`.
+| Run it on | Answers questions like |
+|---|---|
+| Your laptop | "Can I reach this host? Is the certificate valid? What does DNS return here?" |
+| A VPS or cloud VM outside your network | "What do users on the internet see? Is the origin exposed behind the CDN? Is the WAF rate limiting?" |
+| A pod inside a Kubernetes cluster | "Can workloads reach this service? Does cluster DNS resolve it? What's the MTU on the overlay network?" |
 
-### 🔐 Categoria: Criptografia & Segurança (L5/L6)
-*   `tls_cipher_audit`: Valida as versões TLS aceitas pelo servidor (SSLv3, TLS 1.0, 1.1, 1.2, 1.3) e audita as Cipher Suites suportadas para expor ciphers fracos ou incompatibilidades.
-    *   *Argumentos:* `hostname: string`, `port: number` (padrão: 443).
-*   `ssl_certificate_check`: Retorna a validade temporal, emissor, SANs e cadeia completa de certificação SSL de um domínio.
-    *   *Argumentos:* `hostname: string`.
-*   `cdn_bypass_probe`: Tenta contornar a CDN fazendo uma requisição HTTPS direta para o IP público do LoadBalancer de origem, mas injetando o header `Host` correto.
-    *   *Argumentos:* `origin_ip: string`, `domain: string`, `port: number` (padrão: 443).
+You can register more than one instance in the same client, for example `net-outside` (on a VPS) and `net-inside` (in the cluster), and ask the agent to compare both views.
 
-### 🚀 Categoria: Protocolos de Aplicação (L7)
-*   `http_detailed_probe`: Efetua uma requisição HTTP customizada de alta fidelidade com coleta detalhada de tempos de resposta (DNS, TCP Handshake, TLS Handshake, TTFB). Suporta especificação de protocolo HTTP/1.1, HTTP/2 ou HTTP/3.
-    *   *Argumentos:* `url: string`, `method: string` (GET, POST, etc.), `protocol_version: string` (http1, http2, http3), `headers: object` (opcional), `user_agent: string` (opcional).
-*   `websocket_handshake_test`: Tenta estabelecer uma conexão ws/wss de longa duração na borda, realiza o handshake de upgrade e envia/recebe um frame de teste.
-    *   *Argumentos:* `url: string`, `headers: object` (opcional).
-*   `grpc_health_check`: Testa a saúde de um serviço gRPC exposto externamente enviando uma chamada de Health Check padrão (`grpc.health.v1.Health`).
-    *   *Argumentos:* `target: string` (host:port), `service_name: string` (opcional).
-*   `http_rate_limit_stress`: Envia uma rajada curta e rápida de requisições HTTP para testar se as barreiras de Rate Limit da borda (WAF ou Ingress) estão ativas e gerando respostas HTTP 429.
-    *   *Argumentos:* `url: string`, `requests_count: number` (padrão: 30), `concurrency: number` (padrão: 5).
+## Tools
 
----
+| Tool | What it does | Needs |
+|---|---|---|
+| `dns_propagation_check` | Resolves A, AAAA, CNAME, MX, TXT or NS records against Google, Cloudflare, Quad9 and the local resolver side by side | – |
+| `icmp_ping` | Packet loss and min/avg/max/mdev RTT | `ping` |
+| `mtu_path_discovery` | Largest packet that gets through without fragmentation (ping with Don't Fragment + binary search) | `ping` (Linux or macOS) |
+| `trace_route` | Hop list to the target | `mtr` or `traceroute` |
+| `whois_domain_lookup` | Raw WHOIS record: registrar, name servers, expiry | `whois` |
+| `bgp_asn_lookup` | ASN, AS name, prefix and country for an IP (Team Cymru) | – |
+| `tcp_port_probe` | `open`, `closed` (RST) or `filtered` (no answer) | – |
+| `udp_port_probe` | `closed` (ICMP unreachable), `open` (got a reply) or `open_or_filtered` | – |
+| `tls_cipher_audit` | Which of TLS 1.0, 1.1, 1.2, 1.3 the server accepts, and the negotiated cipher for each | – |
+| `ssl_certificate_check` | Subject, issuer, SANs, expiry, days remaining, chain length, whether it validates | – |
+| `cdn_bypass_probe` | HTTPS request straight to an origin IP with the right SNI and Host header | – |
+| `http_detailed_probe` | One request with DNS / TCP / TLS / TTFB timings, HTTP/1.1 or HTTP/2 | `curl` with HTTP/3 support for `http3` |
+| `websocket_handshake_test` | Opens a ws/wss connection, sends a ping, reports handshake time and pong RTT; shows the HTTP status if the upgrade is rejected | – |
+| `grpc_health_check` | Calls `grpc.health.v1.Health/Check`, with or without TLS | – |
+| `http_rate_limit_stress` | Burst of up to 100 GETs; reports status codes, latency percentiles and when the first 429 appeared | – |
 
-## 🔒 Segurança e Sanitização contra Injeção
+"–" means pure Node.js, nothing to install. The Docker image ships every binary in the list except an HTTP/3-capable curl (Alpine's curl is built without it).
 
-Como o servidor executa ferramentas do sistema (`ping`, `traceroute`, `mtr`, `curl`), ele possui proteção rígida contra **Command Injection**:
-1.  **Validação por Regex:** Todos os IPs/Hostnames fornecidos como parâmetros passam pela regex `^[a-zA-Z0-9.-]+$`. Qualquer caractere suspeito (como `;`, `&`, `|`, `$`, `\n`) resulta em rejeição imediata do payload com HTTP 400.
-2.  **Parâmetros Isolados:** Executamos subprocessos via `child_process.execFile` em vez de `exec`. Isso evita que os argumentos passem por um shell interpretador, impedindo qualquer chance de injeção de parâmetros adicionais.
-3.  **Segurança HTTP:** Toda a comunicação é protegida por um Bearer Token (`MCP_API_KEY`) passado no header `Authorization`.
+All tools only observe; none of them changes anything on the target. Each tool declares MCP annotations (`readOnlyHint`, `openWorldHint`), so clients that ask for confirmation can tell them apart.
 
----
+## Install
 
-## 🚀 Como Iniciar e Compilar (Localmente)
+### Local, with npx (stdio)
 
-### 1. Instalar as dependências
+Requires Node.js 22 or newer. The binaries in the "Needs" column must be on your `PATH` for those tools to work; macOS already has `ping`, `traceroute`, `whois` and `curl`.
+
+**Claude Code**
+
+```bash
+claude mcp add debugtools -- npx -y debugtools-mcp
+```
+
+**Claude Desktop, Cursor, Windsurf** and other clients that use the `mcpServers` format:
+
+```json
+{
+  "mcpServers": {
+    "debugtools": {
+      "command": "npx",
+      "args": ["-y", "debugtools-mcp"]
+    }
+  }
+}
+```
+
+**VS Code** (`.vscode/mcp.json`):
+
+```json
+{
+  "servers": {
+    "debugtools": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "debugtools-mcp"]
+    }
+  }
+}
+```
+
+### Local, with Docker (stdio)
+
+Nothing to install besides Docker; all system tools come in the image.
+
+```json
+{
+  "mcpServers": {
+    "debugtools": {
+      "command": "docker",
+      "args": ["run", "-i", "--rm", "ghcr.io/heraque/debugtools-mcp:latest", "--stdio"]
+    }
+  }
+}
+```
+
+### Remote, over HTTP
+
+Run the server on the machine whose point of view you want, then connect any client to it over the network.
+
+```bash
+docker run -d --name debugtools-mcp --restart unless-stopped \
+  -p 3000:3000 \
+  -e MCP_API_KEY="$(openssl rand -hex 32)" \
+  ghcr.io/heraque/debugtools-mcp:latest
+```
+
+The HTTP transport refuses to start without `MCP_API_KEY`. Put TLS in front of it (Caddy, nginx, a cloud load balancer, a Kubernetes Ingress) before exposing it to the internet; the key travels in a header.
+
+Connect a client:
+
+```bash
+claude mcp add --transport http debugtools https://mcp.example.com/mcp \
+  --header "Authorization: Bearer $MCP_API_KEY"
+```
+
+```json
+{
+  "mcpServers": {
+    "debugtools": {
+      "url": "https://mcp.example.com/mcp",
+      "headers": { "Authorization": "Bearer YOUR_KEY" }
+    }
+  }
+}
+```
+
+From your own code, with the TypeScript SDK:
+
+```ts
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+
+const client = new Client({ name: "my-agent", version: "1.0.0" });
+await client.connect(
+  new StreamableHTTPClientTransport(new URL("https://mcp.example.com/mcp"), {
+    requestInit: { headers: { Authorization: `Bearer ${process.env.MCP_API_KEY}` } }
+  })
+);
+
+const result = await client.callTool({
+  name: "tcp_port_probe",
+  arguments: { ip: "203.0.113.10", port: 443 }
+});
+console.log(result.content[0].text);
+```
+
+Python works the same way with `mcp.client.streamable_http.streamablehttp_client`.
+
+### Kubernetes
+
+Manifests are in [`k8s/`](k8s/):
+
+```bash
+kubectl create secret generic debugtools-mcp-secret --from-literal=api-key="$(openssl rand -hex 32)"
+kubectl apply -f k8s/deployment.yaml -f k8s/service.yaml
+```
+
+The Deployment runs as UID 1000 with a read-only root filesystem, all capabilities dropped and a `/healthz` probe. The Service is a `LoadBalancer`; switch it to `ClusterIP` if only workloads in the cluster need it.
+
+## Transports and configuration
+
+| Endpoint | Purpose |
+|---|---|
+| stdio | Default when started without flags. For local clients. |
+| `POST /mcp` | Streamable HTTP (current MCP spec). Stateless. |
+| `GET /sse` + `POST /messages` | Legacy HTTP+SSE transport, for clients that don't speak Streamable HTTP yet. |
+| `GET /healthz` | Health check, no auth. |
+
+| Variable / flag | Default | |
+|---|---|---|
+| `--stdio` / `--http`, or `MCP_TRANSPORT` | `stdio` (the Docker image sets `http`) | Transport |
+| `MCP_API_KEY` | – | Bearer token, required for HTTP |
+| `PORT` | `3000` | HTTP port |
+| `HOST` | `0.0.0.0` | HTTP bind address |
+
+## Security
+
+- Hosts are validated (IPv4, IPv6, or a hostname made of letters, digits, dots and hyphens) before anything runs. Binaries are called with `execFile`, so no shell ever sees the input.
+- Tool arguments are checked against JSON schemas (zod) with hard limits: at most 20 pings, 100 requests and 20 parallel connections in the rate limit check, 15 s timeouts.
+- The HTTP transport requires a bearer token, compared in constant time.
+- This is a network probe. Anyone with the key can make the server connect to any address it can reach, including private ranges and cloud metadata endpoints. Run it on a host whose network position you are comfortable exposing to whoever holds the key, and don't share the key with untrusted agents.
+- Only run `http_rate_limit_stress` and `cdn_bypass_probe` against systems you own or are allowed to test.
+- TLS checks skip certificate validation on purpose (to inspect broken setups). `ssl_certificate_check` reports separately whether the chain is trusted.
+
+Vulnerability reports: see [SECURITY.md](../SECURITY.md).
+
+## Development
+
 ```bash
 npm install
+npm test
+npm run dev                                   # HTTP on :3000, needs MCP_API_KEY
+npx @modelcontextprotocol/inspector npx tsx src/index.ts   # try tools in the browser
 ```
 
-### 2. Configurar a chave de segurança no ambiente
-```bash
-export MCP_API_KEY="uma-chave-secreta-e-longa-aqui"
-```
+## License
 
-### 3. Rodar em modo de desenvolvimento
-```bash
-npm run dev
-```
-
-### 4. Compilar e Rodar em produção
-```bash
-npm run build
-npm start
-```
-
-O servidor escutará na porta `3000` (ou na porta definida na variável de ambiente `PORT`).
-
----
-
-## 🐳 Construindo e Executando via Docker
-
-O Dockerfile utiliza build multi-estágio para manter a imagem leve e segura, e roda as ferramentas sob o usuário não-root `node`.
-
-### Build da Imagem
-```bash
-docker build -t ghcr.io/heraque/debugtools-mcp:v1.0.2 .
-```
-
-Para publicar a imagem com suporte a nós Kubernetes `amd64` e `arm64`, use `buildx`:
-
-```bash
-docker buildx build \
-  --platform linux/amd64,linux/arm64 \
-  -t ghcr.io/heraque/debugtools-mcp:v1.0.2 \
-  -t ghcr.io/heraque/debugtools-mcp:latest \
-  --push .
-```
-
-Valide o manifest publicado antes de aplicar no Kubernetes:
-
-```bash
-docker buildx imagetools inspect ghcr.io/heraque/debugtools-mcp:v1.0.2
-```
-
-### Executar Localmente via Container
-```bash
-docker run -d \
-  -p 3000:3000 \
-  -e MCP_API_KEY="sua-chave-secreta" \
-  --cap-add=NET_RAW \
-  ghcr.io/heraque/debugtools-mcp:v1.0.2
-```
-
-> [!NOTE]
-> A permissão `--cap-add=NET_RAW` é opcional, mas recomendada para que os comandos de `ping` e `mtu_path_discovery` executados dentro do container Linux tenham permissão para abrir sockets ICMP diretamente.
-
----
-
-## ☸️ Implantação no Kubernetes (VPS Oracle Cloud)
-
-Os manifestos estão disponíveis na pasta `./k8s`. Eles sobem o servidor de forma isolada e o expõem na internet por meio de um serviço com `LoadBalancer` (que aloca um IP público na Oracle Cloud).
-
-### 1. Criar a Secret com o Token de API
-Substitua pelo seu token secreto:
-```bash
-kubectl create secret generic debugtools-mcp-secret \
-  --from-literal=api-key="sua-chave-secreta-hermes-mcp"
-```
-
-### 2. Aplicar os Manifestos
-```bash
-kubectl apply -f k8s/deployment.yaml
-kubectl apply -f k8s/service.yaml
-```
-
----
-
-## 🤝 Integração do Agente SRE "Hermes" (Cliente MCP)
-
-Como o Hermes está rodando dentro de um cluster Kubernetes privado e precisa se conectar à VPS remota, ele fará o transporte via **Server-Sent Events (SSE)**.
-
-Aqui está um exemplo completo de como o agente Hermes pode se conectar ao servidor MCP remoto usando o SDK oficial do MCP em TypeScript/Node.js:
-
-```typescript
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
-
-async function connectHermesToMcp() {
-  const vpsServerUrl = "https://seu-mcp-vps.sua-oracle-vps.com"; // IP público ou domínio da VPS
-  const apiKey = "sua-chave-secreta-hermes-mcp"; // A mesma definida na Secret
-
-  console.log("Iniciando transporte SSE com o MCP Diagnostics Server...");
-
-  // Configura a conexão SSE apontando para a rota de handshake (/sse)
-  // Passamos o cabeçalho de autenticação via headers personalizados
-  const transport = new SSEClientTransport(
-    new URL(`${vpsServerUrl}/sse`),
-    {
-      requestInit: {
-        headers: {
-          "Authorization": `Bearer ${apiKey}`
-        }
-      }
-    }
-  );
-
-  const client = new Client(
-    {
-      name: "hermes-sre-agent",
-      version: "1.0.0"
-    },
-    {
-      capabilities: {
-        tools: {}
-      }
-    }
-  );
-
-  // Conecta o cliente Hermes ao servidor remoto
-  await client.connect(transport);
-  console.log("Hermes conectado com sucesso ao servidor MCP de diagnósticos!");
-
-  // Listar ferramentas de rede disponíveis na VPS
-  const tools = await client.listTools();
-  console.log("Ferramentas disponíveis para o Hermes:", tools);
-
-  // Exemplo de execução: Testar conectividade de porta de fora para dentro
-  const probeResponse = await client.callTool({
-    name: "tcp_port_probe",
-    arguments: {
-      ip: "185.190.140.1",
-      port: 443,
-      timeout_ms: 3000
-    }
-  });
-
-  console.log("Resultado do teste de porta de fora para dentro:");
-  console.log(probeResponse.content[0].text);
-}
-
-connectHermesToMcp().catch(console.error);
-```
+MIT

@@ -1,110 +1,115 @@
 import net from "net";
 import dgram from "dgram";
+import { lookup } from "dns/promises";
 import { validateTarget, validatePort } from "../utils/sanitization.js";
+
+type TcpStatus = "open" | "closed" | "filtered" | "error";
 
 /**
  * 1. tcp_port_probe
+ * open: handshake completed. closed: RST (ECONNREFUSED). filtered: no answer or ICMP unreachable.
  */
 export async function tcpPortProbe(ip: string, port: number, timeoutMs = 2000): Promise<any> {
   const cleanIp = validateTarget(ip);
   const cleanPort = validatePort(port);
-  const timeout = Math.min(Math.max(100, timeoutMs), 15000); // Clamp between 100ms and 15s
+  const timeout = Math.min(Math.max(100, timeoutMs), 15000);
 
   return new Promise((resolve) => {
     const startTime = process.hrtime.bigint();
     const socket = new net.Socket();
-
     let resolved = false;
 
-    const cleanupAndResolve = (status: "open" | "closed" | "filtered" | "timeout", errorDetails?: string) => {
+    const finish = (status: TcpStatus, detail?: string) => {
       if (resolved) return;
       resolved = true;
+      clearTimeout(timer);
       socket.destroy();
-      const endTime = process.hrtime.bigint();
-      const durationMs = Number(endTime - startTime) / 1e6;
-
+      const durationMs = Number(process.hrtime.bigint() - startTime) / 1e6;
       resolve({
         target_ip: cleanIp,
         port: cleanPort,
         status,
         duration_ms: parseFloat(durationMs.toFixed(2)),
-        error: errorDetails
+        ...(detail ? { detail } : {})
       });
     };
 
-    socket.setTimeout(timeout);
+    // socket.setTimeout only covers idle time after connect; this covers the whole attempt.
+    const timer = setTimeout(() => finish("filtered", `No response within ${timeout} ms (packets likely dropped by a firewall)`), timeout);
 
-    socket.connect(cleanPort, cleanIp, () => {
-      cleanupAndResolve("open");
-    });
-
-    socket.on("error", (err: any) => {
-      let status: "closed" | "filtered" = "closed";
-      // Commonly, ETIMEDOUT or EHOSTUNREACH indicate firewall/filtered
-      if (err.code === "ETIMEDOUT" || err.code === "EHOSTUNREACH" || err.code === "ENETUNREACH") {
-        status = "filtered";
+    socket.on("error", (err: NodeJS.ErrnoException) => {
+      switch (err.code) {
+        case "ECONNREFUSED":
+          return finish("closed", "Connection refused (RST received)");
+        case "ETIMEDOUT":
+        case "EHOSTUNREACH":
+        case "ENETUNREACH":
+          return finish("filtered", err.code);
+        default:
+          return finish("error", err.message || err.code);
       }
-      cleanupAndResolve(status, err.message || err.code);
     });
 
-    socket.on("timeout", () => {
-      cleanupAndResolve("timeout", "Connection timed out");
-    });
+    socket.connect(cleanPort, cleanIp, () => finish("open"));
   });
 }
 
 /**
  * 2. udp_port_probe
- * Probes a UDP port by sending a zero-byte payload.
- * If we receive ICMP Destination Unreachable / Port Unreachable (ECONNREFUSED in Node), it is closed.
- * If we receive no response after a timeout, it is either open or filtered (common for UDP).
+ * Sends a zero-byte datagram on a connected socket. Linux reports an ICMP port-unreachable
+ * reply as ECONNREFUSED on the next socket operation. Silence means open or filtered.
  */
 export async function udpPortProbe(ip: string, port: number, timeoutMs = 1500): Promise<any> {
   const cleanIp = validateTarget(ip);
   const cleanPort = validatePort(port);
   const timeout = Math.min(Math.max(500, timeoutMs), 5000);
 
-  return new Promise((resolve) => {
-    const socketType = net.isIPv6(cleanIp) ? "udp6" : "udp4";
-    const socket = dgram.createSocket(socketType);
-    let resolved = false;
+  let address: string;
+  let family: number;
+  try {
+    ({ address, family } = await lookup(cleanIp));
+  } catch (err: any) {
+    return { target_ip: cleanIp, port: cleanPort, status: "error", detail: `DNS lookup failed: ${err.code || err.message}` };
+  }
 
-    const cleanupAndResolve = (status: "open_or_filtered" | "closed", errorDetails?: string) => {
+  return new Promise((resolve) => {
+    const socket = dgram.createSocket(family === 6 ? "udp6" : "udp4");
+    let resolved = false;
+    let timer: NodeJS.Timeout | undefined;
+
+    const finish = (status: "open" | "open_or_filtered" | "closed" | "error", detail: string) => {
       if (resolved) return;
       resolved = true;
-      socket.close();
-      resolve({
-        target_ip: cleanIp,
-        port: cleanPort,
-        status,
-        error: errorDetails
-      });
+      if (timer) clearTimeout(timer);
+      try {
+        socket.close();
+      } catch {
+        // already closed
+      }
+      resolve({ target_ip: cleanIp, resolved_address: address, port: cleanPort, status, detail });
     };
 
-    socket.on("error", (err: any) => {
-      if (err.code === "ECONNREFUSED" || err.code === "ENETUNREACH" || err.code === "EHOSTUNREACH") {
-        cleanupAndResolve("closed", `ICMP host/port unreachable received: ${err.code}`);
+    socket.on("error", (err: NodeJS.ErrnoException) => {
+      if (err.code === "ECONNREFUSED" || err.code === "EHOSTUNREACH" || err.code === "ENETUNREACH") {
+        finish("closed", `ICMP unreachable received (${err.code})`);
       } else {
-        cleanupAndResolve("open_or_filtered", err.message || err.code);
+        finish("error", err.message || String(err.code));
       }
     });
 
-    // Node.js dgram sockets, when connected, will pass ICMP Port Unreachable events as ECONNREFUSED
-    socket.connect(cleanPort, cleanIp, () => {
-      const message = Buffer.alloc(0); // Send empty payload
-      socket.send(message, (err) => {
+    // A reply means something is listening.
+    socket.on("message", () => finish("open", "Received a UDP reply"));
+
+    socket.connect(cleanPort, address, () => {
+      socket.send(Buffer.alloc(0), (err) => {
         if (err) {
-          if (err.message.includes("ECONNREFUSED")) {
-            cleanupAndResolve("closed", "ICMP port unreachable");
-          } else {
-            cleanupAndResolve("open_or_filtered", err.message);
-          }
+          const code = (err as NodeJS.ErrnoException).code;
+          if (code === "ECONNREFUSED") finish("closed", "ICMP port unreachable");
+          else finish("error", err.message);
           return;
         }
-
-        // Wait for ICMP response, if none arrives, assume open_or_filtered
-        setTimeout(() => {
-          cleanupAndResolve("open_or_filtered", "No ICMP unreachable response received (port may be open or filtered)");
+        timer = setTimeout(() => {
+          finish("open_or_filtered", "No ICMP unreachable reply: the port is open or a firewall drops the packets");
         }, timeout);
       });
     });

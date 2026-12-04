@@ -1,16 +1,17 @@
+# LoadBalancer gives the server a public IP. The bearer token travels in a header, so put
+# TLS in front of it (an Ingress with a certificate, or a TLS-terminating load balancer)
+# before exposing it to the internet. For in-cluster use only, change the type to ClusterIP.
 apiVersion: v1
 kind: Service
 metadata:
-  name: debugtools-mcp-service
-  namespace: default
+  name: debugtools-mcp
   labels:
     app: debugtools-mcp-server
 spec:
   type: LoadBalancer
-  ports:
-  - port: 80
-    targetPort: 3000
-    protocol: TCP
-    name: http
   selector:
     app: debugtools-mcp-server
+  ports:
+    - name: http
+      port: 80
+      targetPort: http

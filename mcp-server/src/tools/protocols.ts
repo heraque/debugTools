@@ -12,290 +12,246 @@ import { validateUrl, validateTarget, validatePort } from "../utils/sanitization
 
 const execFilePromise = promisify(execFile);
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROTO_PATH = path.resolve(__dirname, "../utils/health.proto");
+
+export const HTTP_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"] as const;
+export type HttpMethod = (typeof HTTP_METHODS)[number];
+
+const REQUEST_TIMEOUT_MS = 10000;
+// Stop reading the body after this many bytes; timings are already known by then.
+const MAX_BODY_BYTES = 1024 * 1024;
+
+const ms = (from: bigint, to: bigint) => parseFloat((Number(to - from) / 1e6).toFixed(2));
 
 /**
  * 1. http_detailed_probe
  */
 export async function httpDetailedProbe(
   urlString: string,
-  method = "GET",
+  method: string = "GET",
   protocolVersion = "http1",
   headers: Record<string, string> = {},
-  userAgent?: string
+  userAgent = "debugtools-mcp"
 ): Promise<any> {
-  const cleanUrl = validateUrl(urlString);
+  const cleanUrl = validateUrl(urlString, ["http:", "https:"]);
   const cleanMethod = method.toUpperCase();
+  if (!(HTTP_METHODS as readonly string[]).includes(cleanMethod)) {
+    throw new Error(`Unsupported HTTP method: ${method}. Supported: ${HTTP_METHODS.join(", ")}`);
+  }
   const allowedProtocols = ["http1", "http2", "http3"];
   if (!allowedProtocols.includes(protocolVersion)) {
     throw new Error(`Unsupported protocol version: ${protocolVersion}. Supported: ${allowedProtocols.join(", ")}`);
   }
 
-  const customHeaders = {
-    "User-Agent": userAgent || "MCP-SRE-Agent-Hermes-Protocol-Probe/1.0",
-    ...headers
-  };
+  const customHeaders: Record<string, string> = { "User-Agent": userAgent, ...headers };
 
-  // If HTTP/3 is selected, we invoke curl via execFile
-  if (protocolVersion === "http3") {
-    return runHttp3ProbeWithCurl(cleanUrl.toString(), cleanMethod, customHeaders);
-  }
-
-  // If HTTP/2 is selected, we use Node's native http2 module
-  if (protocolVersion === "http2") {
-    return runHttp2Probe(cleanUrl, cleanMethod, customHeaders);
-  }
-
-  // Fallback to HTTP/1.1
+  if (protocolVersion === "http3") return runHttp3ProbeWithCurl(cleanUrl.toString(), cleanMethod, customHeaders);
+  if (protocolVersion === "http2") return runHttp2Probe(cleanUrl, cleanMethod, customHeaders);
   return runHttp11Probe(cleanUrl, cleanMethod, customHeaders);
 }
 
-// HTTP/1.1 Precision Probe
 function runHttp11Probe(url: URL, method: string, headers: Record<string, string>): Promise<any> {
   return new Promise((resolve) => {
     const isHttps = url.protocol === "https:";
     const lib = isHttps ? https : http;
-
-    const timings = {
-      dns_lookup_ms: -1,
-      tcp_handshake_ms: -1,
-      tls_handshake_ms: -1,
-      ttfb_ms: -1,
-      total_ms: -1
+    let done = false;
+    const finish = (value: any) => {
+      if (done) return;
+      done = true;
+      clearTimeout(deadline);
+      resolve(value);
     };
 
-    const startTime = process.hrtime.bigint();
-    let dnsTime = startTime;
-    let tcpTime = startTime;
-    let tlsTime = startTime;
-    let ttfbTime = startTime;
+    const start = process.hrtime.bigint();
+    let dnsAt: bigint | undefined;
+    let tcpAt: bigint | undefined;
+    let tlsAt: bigint | undefined;
 
-    const options: https.RequestOptions = {
-      method,
-      headers,
-      rejectUnauthorized: false,
-      timeout: 10000
-    };
+    // agent: false forces a fresh connection. A pooled keep-alive socket would skip DNS, TCP and TLS
+    // and report no timings for them.
+    const req = lib.request(url, { method, headers, agent: false, rejectUnauthorized: false } as https.RequestOptions, (res) => {
+      const ttfbAt = process.hrtime.bigint();
+      let bytes = 0;
+      let truncated = false;
 
-    const req = lib.request(url, options, (res) => {
-      res.once("data", () => {
-        ttfbTime = process.hrtime.bigint();
-        timings.ttfb_ms = Number(ttfbTime - (isHttps ? tlsTime : tcpTime)) / 1e6;
-      });
-
-      res.on("data", () => {}); // Drain stream
-
-      res.on("end", () => {
-        const endTime = process.hrtime.bigint();
-        timings.total_ms = Number(endTime - startTime) / 1e6;
-
-        resolve({
+      const report = () => {
+        const end = process.hrtime.bigint();
+        const connectedAt = tlsAt ?? tcpAt ?? start;
+        finish({
           url: url.toString(),
-          protocol: "HTTP/1.1",
+          success: true,
+          protocol: `HTTP/${res.httpVersion}`,
           status_code: res.statusCode,
           status_message: res.statusMessage,
+          remote_address: res.socket?.remoteAddress ?? null,
           timings_ms: {
-            dns_lookup: parseFloat(timings.dns_lookup_ms.toFixed(2)),
-            tcp_handshake: parseFloat(timings.tcp_handshake_ms.toFixed(2)),
-            tls_handshake: isHttps ? parseFloat(timings.tls_handshake_ms.toFixed(2)) : null,
-            ttfb: parseFloat(timings.ttfb_ms.toFixed(2)),
-            total: parseFloat(timings.total_ms.toFixed(2))
+            dns_lookup: dnsAt ? ms(start, dnsAt) : null,
+            tcp_connect: tcpAt ? ms(dnsAt ?? start, tcpAt) : null,
+            tls_handshake: isHttps && tlsAt && tcpAt ? ms(tcpAt, tlsAt) : null,
+            ttfb: ms(connectedAt, ttfbAt),
+            total: ms(start, end)
           },
+          body_bytes_read: bytes,
+          body_truncated: truncated,
           headers: res.headers
         });
+      };
+
+      res.on("data", (chunk: Buffer) => {
+        bytes += chunk.length;
+        if (bytes >= MAX_BODY_BYTES) {
+          truncated = true;
+          report();
+          res.destroy();
+        }
       });
+      res.on("end", report);
+      res.on("close", report);
     });
 
     req.on("socket", (socket) => {
-      socket.on("lookup", () => {
-        dnsTime = process.hrtime.bigint();
-        timings.dns_lookup_ms = Number(dnsTime - startTime) / 1e6;
-      });
-
-      socket.on("connect", () => {
-        tcpTime = process.hrtime.bigint();
-        timings.tcp_handshake_ms = Number(tcpTime - (timings.dns_lookup_ms > 0 ? dnsTime : startTime)) / 1e6;
-      });
-
-      if (isHttps) {
-        socket.on("secureConnect", () => {
-          tlsTime = process.hrtime.bigint();
-          timings.tls_handshake_ms = Number(tlsTime - tcpTime) / 1e6;
-        });
-      }
+      socket.on("lookup", () => (dnsAt = process.hrtime.bigint()));
+      socket.on("connect", () => (tcpAt = process.hrtime.bigint()));
+      if (isHttps) socket.on("secureConnect", () => (tlsAt = process.hrtime.bigint()));
     });
 
-    req.on("error", (err) => {
-      resolve({
-        url: url.toString(),
-        success: false,
-        error: err.message
-      });
-    });
+    req.on("error", (err) => finish({ url: url.toString(), success: false, error: err.message }));
 
-    req.on("timeout", () => {
+    const deadline = setTimeout(() => {
       req.destroy();
-      resolve({
-        url: url.toString(),
-        success: false,
-        error: "HTTP/1.1 request timed out after 10 seconds"
-      });
-    });
+      finish({ url: url.toString(), success: false, error: `Request did not finish within ${REQUEST_TIMEOUT_MS / 1000} s` });
+    }, REQUEST_TIMEOUT_MS);
 
     req.end();
   });
 }
 
-// HTTP/2 Precision Probe
+// Headers that are illegal in HTTP/2 and make Node throw.
+const H2_FORBIDDEN = new Set(["connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade", "host"]);
+
 function runHttp2Probe(url: URL, method: string, headers: Record<string, string>): Promise<any> {
   return new Promise((resolve) => {
-    const isHttps = url.protocol === "https:";
-    if (!isHttps) {
-      resolve({
-        url: url.toString(),
-        success: false,
-        error: "HTTP/2 is only supported over HTTPS"
-      });
+    if (url.protocol !== "https:") {
+      resolve({ url: url.toString(), success: false, error: "HTTP/2 probe requires https:// (h2c is not supported)" });
       return;
     }
 
-    const timings = {
-      dns_lookup_ms: -1,
-      tcp_handshake_ms: -1,
-      tls_handshake_ms: -1,
-      ttfb_ms: -1,
-      total_ms: -1
+    let done = false;
+    const start = process.hrtime.bigint();
+    let sessionAt: bigint | undefined;
+
+    const client = http2.connect(url.origin, { rejectUnauthorized: false });
+    const finish = (value: any) => {
+      if (done) return;
+      done = true;
+      clearTimeout(deadline);
+      client.destroy();
+      resolve(value);
     };
+    const fail = (err: Error) => finish({ url: url.toString(), success: false, error: err.message });
 
-    const startTime = process.hrtime.bigint();
-    let dnsTime = startTime;
-    let tcpTime = startTime;
-    let tlsTime = startTime;
-    let ttfbTime = startTime;
+    const deadline = setTimeout(
+      () => fail(new Error(`Request did not finish within ${REQUEST_TIMEOUT_MS / 1000} s`)),
+      REQUEST_TIMEOUT_MS
+    );
 
-    const client = http2.connect(url.origin, {
-      rejectUnauthorized: false
-    });
+    client.on("error", fail);
+    // Fires once DNS, TCP, TLS and the HTTP/2 preface are done.
+    client.once("connect", () => (sessionAt = process.hrtime.bigint()));
 
-    client.on("socketError", (err) => {
-      client.destroy();
-      resolve({
+    const requestHeaders: http2.OutgoingHttpHeaders = { ":method": method, ":path": url.pathname + url.search };
+    for (const [key, value] of Object.entries(headers)) {
+      const name = key.toLowerCase();
+      if (!H2_FORBIDDEN.has(name)) requestHeaders[name] = value;
+    }
+
+    let req: http2.ClientHttp2Stream;
+    try {
+      req = client.request(requestHeaders, { endStream: true });
+    } catch (err: any) {
+      fail(err);
+      return;
+    }
+
+    let statusCode: number | null = null;
+    let responseHeaders: http2.IncomingHttpHeaders = {};
+    let ttfbAt: bigint | undefined;
+    let bytes = 0;
+
+    const report = () => {
+      const end = process.hrtime.bigint();
+      finish({
         url: url.toString(),
-        success: false,
-        error: err.message
-      });
-    });
-
-    client.on("error", (err) => {
-      client.destroy();
-      resolve({
-        url: url.toString(),
-        success: false,
-        error: err.message
-      });
-    });
-
-    // Capture standard socket connection lifecycle
-    // Since http2.connect handles sockets under the hood, we can hook the socket event
-    client.once("connect", () => {
-      // Connect fires when the HTTP/2 session is ready
-      tlsTime = process.hrtime.bigint();
-      timings.tls_handshake_ms = Number(tlsTime - startTime) / 1e6; // combined DNS + TCP + TLS in HTTP/2 helper
-    });
-
-    const req = client.request({
-      ":method": method,
-      ":path": url.pathname + url.search,
-      ...headers
-    });
-
-    let statusCode = 200;
-    let responseHeaders: any = {};
-
-    req.on("response", (headers) => {
-      const statusHeader = headers[":status"];
-      statusCode = statusHeader ? parseInt(Array.isArray(statusHeader) ? statusHeader[0] : String(statusHeader), 10) : 200;
-      responseHeaders = headers;
-      ttfbTime = process.hrtime.bigint();
-      timings.ttfb_ms = Number(ttfbTime - tlsTime) / 1e6;
-    });
-
-    req.on("data", () => {}); // Drain response
-
-    req.on("end", () => {
-      const endTime = process.hrtime.bigint();
-      timings.total_ms = Number(endTime - startTime) / 1e6;
-
-      client.close();
-      resolve({
-        url: url.toString(),
+        success: statusCode !== null,
         protocol: "HTTP/2",
         status_code: statusCode,
         timings_ms: {
-          session_connect: parseFloat(timings.tls_handshake_ms.toFixed(2)), // Combined session ready time
-          ttfb: parseFloat(timings.ttfb_ms.toFixed(2)),
-          total: parseFloat(timings.total_ms.toFixed(2))
+          session_connect: sessionAt ? ms(start, sessionAt) : null, // DNS + TCP + TLS + preface combined
+          ttfb: ttfbAt ? ms(sessionAt ?? start, ttfbAt) : null,
+          total: ms(start, end)
         },
+        body_bytes_read: bytes,
         headers: responseHeaders
       });
-    });
+    };
 
-    req.on("error", (err) => {
-      client.destroy();
-      resolve({
-        url: url.toString(),
-        success: false,
-        error: err.message
-      });
+    req.on("response", (h) => {
+      ttfbAt = process.hrtime.bigint();
+      statusCode = Number(h[":status"]);
+      responseHeaders = h;
     });
-
-    req.end();
+    req.on("data", (chunk: Buffer) => {
+      bytes += chunk.length;
+      if (bytes >= MAX_BODY_BYTES) report();
+    });
+    req.on("end", report);
+    req.on("error", fail);
   });
 }
 
-// HTTP/3 Probe utilizing system curl
 async function runHttp3ProbeWithCurl(url: string, method: string, headers: Record<string, string>) {
-  // Format headers for curl: -H "Name: Value"
-  const curlArgs = ["-o", "/dev/null", "-s", "-w", "%{time_namelookup}:%{time_connect}:%{time_appconnect}:%{time_starttransfer}:%{time_total}:%{http_code}", "--http3", "-X", method];
+  const curlArgs = [
+    "-o", "/dev/null",
+    "-s", "-S", "-k",
+    "--max-time", String(REQUEST_TIMEOUT_MS / 1000),
+    "-w", "%{time_namelookup}:%{time_connect}:%{time_appconnect}:%{time_starttransfer}:%{time_total}:%{http_code}:%{http_version}",
+    "--http3-only"
+  ];
+  // curl waits for a body after "-X HEAD"; -I sends a real HEAD request.
+  if (method === "HEAD") curlArgs.push("-I");
+  else curlArgs.push("-X", method);
 
   for (const [key, value] of Object.entries(headers)) {
     curlArgs.push("-H", `${key}: ${value}`);
   }
-  curlArgs.push(url);
+  curlArgs.push("--", url);
 
   try {
-    const { stdout } = await execFilePromise("curl", curlArgs, { timeout: 10000 });
+    const { stdout } = await execFilePromise("curl", curlArgs, { timeout: REQUEST_TIMEOUT_MS + 2000 });
     const parts = stdout.trim().split(":");
-    if (parts.length < 6) {
-      throw new Error(`Invalid curl response format: ${stdout}`);
-    }
+    if (parts.length < 7) throw new Error(`Unexpected curl output: ${stdout}`);
 
-    const dns = parseFloat(parts[0]) * 1000;
-    const connect = parseFloat(parts[1]) * 1000;
-    const tls = parseFloat(parts[2]) * 1000;
-    const ttfb = parseFloat(parts[3]) * 1000;
-    const total = parseFloat(parts[4]) * 1000;
-    const code = parseInt(parts[5], 10);
-
+    const [dns, connect, tls, ttfb, total] = parts.slice(0, 5).map((v) => parseFloat((parseFloat(v) * 1000).toFixed(2)));
     return {
       url,
-      protocol: "HTTP/3",
-      status_code: code,
+      success: true,
+      protocol: `HTTP/${parts[6]}`,
+      status_code: parseInt(parts[5], 10),
       timings_ms: {
-        dns_lookup: parseFloat(dns.toFixed(2)),
-        tcp_handshake: parseFloat(connect.toFixed(2)),
-        tls_handshake: parseFloat(tls.toFixed(2)),
-        ttfb: parseFloat(ttfb.toFixed(2)),
-        total: parseFloat(total.toFixed(2))
+        dns_lookup: dns,
+        quic_connect: connect,
+        tls_handshake: tls,
+        ttfb,
+        total
       }
     };
   } catch (error: any) {
+    const stderr = typeof error.stderr === "string" ? error.stderr.trim() : "";
     return {
       url,
       success: false,
-      error: `HTTP/3 Probe failed. Note: Ensure system 'curl' supports '--http3'. Error: ${error.message}`
+      error: `HTTP/3 probe failed: ${stderr || error.message}. The server may not offer HTTP/3, or the local curl lacks HTTP/3 support (check "curl -V" for HTTP3).`
     };
   }
 }
@@ -305,207 +261,167 @@ async function runHttp3ProbeWithCurl(url: string, method: string, headers: Recor
  */
 export async function websocketHandshakeTest(urlString: string, headers: Record<string, string> = {}) {
   const cleanUrl = validateUrl(urlString, ["ws:", "wss:"]);
+  const url = cleanUrl.toString();
 
   return new Promise((resolve) => {
-    const startTime = process.hrtime.bigint();
-    
-    const ws = new WebSocket(cleanUrl.toString(), {
-      headers,
-      rejectUnauthorized: false,
-      handshakeTimeout: 5000
+    let done = false;
+    const start = process.hrtime.bigint();
+    const ws = new WebSocket(url, { headers, rejectUnauthorized: false, handshakeTimeout: 5000 });
+
+    const finish = (value: any) => {
+      if (done) return;
+      done = true;
+      clearTimeout(pongTimer);
+      ws.terminate();
+      resolve(value);
+    };
+    let pongTimer: NodeJS.Timeout | undefined;
+
+    // The server answered the upgrade with a normal HTTP response (401, 403, 404, ...).
+    ws.on("unexpected-response", (_req, res) => {
+      finish({
+        url,
+        success: false,
+        error: "Server rejected the WebSocket upgrade",
+        status_code: res.statusCode,
+        status_message: res.statusMessage,
+        headers: res.headers
+      });
     });
 
     ws.on("open", () => {
-      const handshakeTime = process.hrtime.bigint();
-      const handshakeDurationMs = Number(handshakeTime - startTime) / 1e6;
-
-      let pingTimeout: NodeJS.Timeout;
-
-      // Send a test ping frame to ensure two-way communication
-      ws.ping();
-
-      pingTimeout = setTimeout(() => {
-        ws.terminate();
-        resolve({
-          url: cleanUrl.toString(),
-          success: false,
-          handshake_duration_ms: parseFloat(handshakeDurationMs.toFixed(2)),
-          error: "WebSocket pong response timeout (Ping dropped or blocked)"
-        });
+      const openAt = process.hrtime.bigint();
+      pongTimer = setTimeout(() => {
+        finish({ url, success: false, handshake_ms: ms(start, openAt), error: "Handshake succeeded but no pong within 3 s" });
       }, 3000);
-
       ws.on("pong", () => {
-        clearTimeout(pingTimeout);
-        const pingTime = process.hrtime.bigint();
-        const rttMs = Number(pingTime - handshakeTime) / 1e6;
-
-        ws.close();
-        resolve({
-          url: cleanUrl.toString(),
-          success: true,
-          handshake_duration_ms: parseFloat(handshakeDurationMs.toFixed(2)),
-          ping_rtt_ms: parseFloat(rttMs.toFixed(2))
-        });
+        finish({ url, success: true, handshake_ms: ms(start, openAt), ping_rtt_ms: ms(openAt, process.hrtime.bigint()), protocol: ws.protocol || null });
       });
+      ws.ping();
     });
 
-    ws.on("error", (err) => {
-      resolve({
-        url: cleanUrl.toString(),
-        success: false,
-        error: err.message
-      });
-    });
+    ws.on("error", (err) => finish({ url, success: false, error: err.message }));
   });
 }
 
 /**
  * 3. grpc_health_check
  */
-export async function grpcHealthCheck(target: string, serviceName = "") {
-  // Validate target host:port
-  const parts = target.split(":");
-  if (parts.length !== 2) {
-    throw new Error("Target must be in host:port format");
+let healthPackage: any;
+function healthClientConstructor() {
+  if (!healthPackage) {
+    const definition = protoLoader.loadSync(PROTO_PATH, { keepCase: true, longs: String, enums: String, defaults: true, oneofs: true });
+    healthPackage = grpc.loadPackageDefinition(definition) as any;
   }
-  validateTarget(parts[0]);
-  validatePort(parseInt(parts[1], 10));
+  return healthPackage.grpc.health.v1.Health;
+}
+
+/** Parses "host:port" or "[ipv6]:port". */
+export function parseHostPort(target: string): { host: string; port: number } {
+  const match = target.trim().match(/^\[([0-9a-fA-F:.]+)\]:(\d+)$/) || target.trim().match(/^([^:\[\]]+):(\d+)$/);
+  if (!match) throw new Error("Target must be host:port or [ipv6]:port");
+  return { host: validateTarget(match[1]), port: validatePort(parseInt(match[2], 10)) };
+}
+
+export async function grpcHealthCheck(target: string, serviceName = "", useTls?: boolean) {
+  const { host, port } = parseHostPort(target);
+  const tlsEnabled = useTls ?? port === 443;
+  const address = host.includes(":") ? `[${host}]:${port}` : `${host}:${port}`;
 
   return new Promise((resolve) => {
+    let client: any;
     try {
-      const packageDefinition = protoLoader.loadSync(PROTO_PATH, {
-        keepCase: true,
-        longs: String,
-        enums: String,
-        defaults: true,
-        oneofs: true
-      });
-
-      const grpcObject = grpc.loadPackageDefinition(packageDefinition) as any;
-      const HealthClient = grpcObject.grpc.health.v1.Health;
-
-      // Create insecure channel client
-      const client = new HealthClient(target, grpc.credentials.createInsecure());
-
-      const startTime = process.hrtime.bigint();
-
-      client.Check({ service: serviceName }, { deadline: Date.now() + 4000 }, (err: any, response: any) => {
-        const endTime = process.hrtime.bigint();
-        const durationMs = Number(endTime - startTime) / 1e6;
-
-        client.close();
-
-        if (err) {
-          resolve({
-            target,
-            service: serviceName,
-            success: false,
-            duration_ms: parseFloat(durationMs.toFixed(2)),
-            error: err.message,
-            code: err.code
-          });
-        } else {
-          resolve({
-            target,
-            service: serviceName,
-            success: true,
-            status: response.status,
-            duration_ms: parseFloat(durationMs.toFixed(2))
-          });
-        }
-      });
+      const HealthClient = healthClientConstructor();
+      const credentials = tlsEnabled ? grpc.credentials.createSsl() : grpc.credentials.createInsecure();
+      client = new HealthClient(address, credentials);
     } catch (err: any) {
-      resolve({
-        target,
-        service: serviceName,
-        success: false,
-        error: `Failed to initiate gRPC client: ${err.message}`
-      });
+      resolve({ target: address, service: serviceName, tls: tlsEnabled, success: false, error: `Failed to create gRPC client: ${err.message}` });
+      return;
     }
+
+    const start = process.hrtime.bigint();
+    client.Check({ service: serviceName }, { deadline: Date.now() + 5000 }, (err: any, response: any) => {
+      const duration = ms(start, process.hrtime.bigint());
+      client.close();
+      if (err) {
+        resolve({ target: address, service: serviceName, tls: tlsEnabled, success: false, duration_ms: duration, error: err.details || err.message, code: grpc.status[err.code] ?? err.code });
+      } else {
+        resolve({ target: address, service: serviceName, tls: tlsEnabled, success: true, status: response.status, duration_ms: duration });
+      }
+    });
   });
 }
 
 /**
  * 4. http_rate_limit_stress
  */
-export async function httpRateLimitStress(urlString: string, requestsCount = 30, concurrency = 5) {
-  const cleanUrl = validateUrl(urlString);
+export async function httpRateLimitStress(urlString: string, requestsCount = 30, concurrency = 5, userAgent = "debugtools-mcp") {
+  const cleanUrl = validateUrl(urlString, ["http:", "https:"]);
   const count = Math.min(Math.max(1, requestsCount), 100);
   const concurrent = Math.min(Math.max(1, concurrency), 20);
+  const isHttps = cleanUrl.protocol === "https:";
+  const lib = isHttps ? https : http;
+  // Reuse connections like a real client would, so the burst measures the rate limiter, not handshakes.
+  const agent = new (isHttps ? https.Agent : http.Agent)({ keepAlive: true, maxSockets: concurrent, rejectUnauthorized: false } as https.AgentOptions);
 
-  const startTime = process.hrtime.bigint();
+  const start = process.hrtime.bigint();
   const statusCodes: Record<number, number> = {};
   const latencies: number[] = [];
-  let failures = 0;
+  const errors: Record<string, number> = {};
+  let remaining = count;
+  let firstLimitedAt: number | null = null;
+  let sent = 0;
 
-  const queue = Array.from({ length: count }, (_, i) => i);
-  
-  const sendRequest = (): Promise<void> => {
-    return new Promise((resolve) => {
+  const sendRequest = (): Promise<void> =>
+    new Promise((resolve) => {
       const reqStart = process.hrtime.bigint();
-      const isHttps = cleanUrl.protocol === "https:";
-      const lib = isHttps ? https : http;
-
-      const req = lib.request(cleanUrl, { method: "GET", rejectUnauthorized: false, timeout: 5000 } as https.RequestOptions, (res) => {
-        const reqEnd = process.hrtime.bigint();
-        const latency = Number(reqEnd - reqStart) / 1e6;
-        latencies.push(latency);
-
+      const index = ++sent;
+      const req = lib.request(cleanUrl, { method: "GET", agent, headers: { "User-Agent": userAgent }, timeout: 5000 }, (res) => {
+        latencies.push(Number(process.hrtime.bigint() - reqStart) / 1e6);
         const code = res.statusCode || 0;
         statusCodes[code] = (statusCodes[code] || 0) + 1;
-
-        res.on("data", () => {}); // drain
+        if (code === 429 && firstLimitedAt === null) firstLimitedAt = index;
+        res.resume();
         res.on("end", () => resolve());
-        res.on("aborted", () => resolve());
+        res.on("error", () => resolve());
       });
-
-      req.on("error", () => {
-        failures++;
+      const fail = (reason: string) => {
+        errors[reason] = (errors[reason] || 0) + 1;
         resolve();
-      });
-
+      };
+      req.on("error", (err: NodeJS.ErrnoException) => fail(err.code || err.message));
       req.on("timeout", () => {
         req.destroy();
-        failures++;
-        resolve();
+        fail("TIMEOUT");
       });
-
       req.end();
     });
-  };
 
-  // Process queue with concurrency limit
-  const workers = Array.from({ length: concurrent }, async () => {
-    while (queue.length > 0) {
-      queue.shift();
-      await sendRequest();
-    }
-  });
+  await Promise.all(
+    Array.from({ length: concurrent }, async () => {
+      while (remaining > 0) {
+        remaining--;
+        await sendRequest();
+      }
+    })
+  );
+  agent.destroy();
 
-  await Promise.all(workers);
-
-  const endTime = process.hrtime.bigint();
-  const totalDurationMs = Number(endTime - startTime) / 1e6;
-
-  // Calculate percentiles
   latencies.sort((a, b) => a - b);
-  const p50 = latencies[Math.floor(latencies.length * 0.5)] || 0;
-  const p90 = latencies[Math.floor(latencies.length * 0.9)] || 0;
-  const p99 = latencies[Math.floor(latencies.length * 0.99)] || 0;
+  const pct = (p: number) => parseFloat((latencies[Math.min(latencies.length - 1, Math.floor(latencies.length * p))] || 0).toFixed(2));
+  const failures = Object.values(errors).reduce((a, b) => a + b, 0);
 
   return {
     url: cleanUrl.toString(),
     total_requests_sent: count,
     concurrency_level: concurrent,
-    total_duration_ms: parseFloat(totalDurationMs.toFixed(2)),
+    total_duration_ms: ms(start, process.hrtime.bigint()),
     failures_count: failures,
+    failures_by_reason: errors,
     status_codes_distribution: statusCodes,
-    latencies_percentiles_ms: {
-      p50: parseFloat(p50.toFixed(2)),
-      p90: parseFloat(p90.toFixed(2)),
-      p99: parseFloat(p99.toFixed(2))
-    },
+    latencies_percentiles_ms: { p50: pct(0.5), p90: pct(0.9), p99: pct(0.99) },
     rate_limited_429s_detected: (statusCodes[429] || 0) > 0,
-    rate_limited_429s_count: statusCodes[429] || 0
+    rate_limited_429s_count: statusCodes[429] || 0,
+    first_429_at_request: firstLimitedAt
   };
 }
