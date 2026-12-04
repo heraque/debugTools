@@ -7,6 +7,11 @@ updates:
     groups:
       npm:
         patterns: ["*"]
+    ignore:
+      # Os tipos acompanham a menor versão suportada (engines.node >= 22).
+      # Subir de major permitiria usar APIs que não existem no Node 22.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: docker
     directories: ["/", "/mcp-server"]
     schedule:
