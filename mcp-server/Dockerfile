@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # ---- build ----
-FROM node:26-alpine3.24 AS builder
+FROM node:26-alpine3.25 AS builder
 WORKDIR /usr/src/app
 
 COPY package.json package-lock.json tsconfig.json ./
@@ -12,7 +12,7 @@ COPY src/ ./src
 RUN npm run build && npm prune --omit=dev --ignore-scripts
 
 # ---- runtime ----
-FROM node:26-alpine3.24
+FROM node:26-alpine3.25
 
 # Binários chamados pelas sondas:
 #   bind-tools  dig, nslookup
