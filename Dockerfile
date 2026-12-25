@@ -1,5 +1,5 @@
 # Alpine estável mais recente em 04/12/2026.
-FROM alpine:3.25.0
+FROM alpine:3.25.1
 
 # Define shell estrito para falhar cedo durante a montagem da imagem.
 SHELL ["/bin/sh", "-euxo", "pipefail", "-c"]
